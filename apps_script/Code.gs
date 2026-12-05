@@ -198,6 +198,12 @@ function clean(o, who) {
   if (rec.kind !== 'use' && !(Number(rec.amount) > 0)) throw new Error('Сумма должна быть больше нуля');
   if (rec.cur && CURS.indexOf(rec.cur) < 0) throw new Error('Непонятная валюта: ' + rec.cur);
   if (!who.owner && ['balance', 'topup'].indexOf(rec.kind) >= 0) throw new Error('Остатки и доходы ведёт владелец');
+  // числа кладём числами: строку «22.4» таблица с русской локалью читает как 22 апреля, и сумма пропадает
+  ['amount', 'amount2', 'units'].forEach((c) => {
+    if (rec[c] === '') return;
+    rec[c] = Number(rec[c]);
+    if (!isFinite(rec[c])) throw new Error('Непонятное число в колонке ' + c);
+  });
   rec.author = rec.author || who.name;
   rec.source = rec.source || 'app';
   rec.created = rec.created || new Date().toISOString().slice(0, 19);
@@ -393,6 +399,25 @@ function importPlan(have, incoming) {
   return incoming.map((o) => (ids[o.id] ? 'уже есть' : same[key(o)] ? 'похоже на внесённое вручную: ' + same[key(o)] : 'добавить'));
 }
 
+// Сумма, которую таблица прочла как дату (22.4 стало 22 апреля): строка файла с тем же id возвращает в ячейку число.
+// Номер строки берём из колонки id, а не из rows(): rows() пропускает пустые строки, и запись ушла бы не туда
+function fixAmounts(have, list) {
+  const sh = sheet('ops'), old = {}, row = {};
+  if (sh.getLastRow() < 2) return 0;
+  have.forEach((o) => (old[o.id] = o));
+  sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().forEach((r, i) => (row[String(r[0])] = i + 2));
+  let fixed = 0;
+  list.forEach((o) => {
+    ['amount', 'amount2'].forEach((c) => {
+      if (!row[o.id] || !/^\d{4}-\d{2}-\d{2}$/.test((old[o.id] || {})[c] || '') || !(Number(o[c]) > 0)) return;
+      // формат даты остаётся на ячейке и после записи числа, поэтому меняем и его
+      sh.getRange(row[o.id], SCHEMA.ops.indexOf(c) + 1).setNumberFormat('0.00').setValue(Number(o[c]));
+      fixed++;
+    });
+  });
+  return fixed;
+}
+
 // Текст файла -> новые строки в ops. Возвращает отчёт для окна
 function importCsv(text) {
   const grid = Utilities.parseCsv(String(text).replace(/^\ufeff/, ''));
@@ -402,7 +427,8 @@ function importCsv(text) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) throw new Error('Таблица занята, попробуйте через минуту');
   try {
-    const status = importPlan(rows('ops'), list), add = [], notes = [];
+    const have = rows('ops'), fixed = fixAmounts(have, list);
+    const status = importPlan(have, list), add = [], notes = [];
     list.forEach((o, i) => {
       if (status[i] !== 'добавить') {
         if (status[i] !== 'уже есть') notes.push(o.date + ' ' + o.amount + ' ' + o.cur + ' ' + o.descr + ': ' + status[i]);
@@ -421,6 +447,7 @@ function importCsv(text) {
     fillRates([...new Set(list.map((o) => o.date).filter(Boolean))]);
     const n = (t) => status.filter((x) => x.indexOf(t) === 0).length;
     return 'Добавлено: ' + add.length + '. Уже были: ' + n('уже есть') + '. Похоже на ручной ввод: ' + n('похоже') + '. Ошибок: ' + n('ошибка') +
+      (fixed ? '. Исправлено сумм, которые таблица прочла как дату: ' + fixed : '') +
       (notes.length ? '\n\nНе добавлены:\n' + notes.slice(0, 15).join('\n') : '');
   } finally {
     lock.releaseLock();
