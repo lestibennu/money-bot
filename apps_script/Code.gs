@@ -362,16 +362,17 @@ function onOpen() {
 
 function importDialog() {
   const html = HtmlService.createHtmlOutput(`<div style="font:14px/20px sans-serif">
-<p>Выберите файл выписки, который прислал Claude. Повторная загрузка ничего не задвоит</p>
+<p>Выберите файл выписки, который прислал Claude. Загрузка начнётся сразу, отдельной кнопки нет. Повторная загрузка ничего не задвоит</p>
 <input type="file" id="f" accept=".csv,text/csv">
-<p id="out" style="white-space:pre-wrap"></p></div>
+<p id="out" style="white-space:pre-wrap"></p>
+<button id="close" hidden onclick="google.script.host.close()">Готово, закрыть</button></div>
 <script>
 document.getElementById('f').onchange = (e) => {
   const file = e.target.files[0], out = document.getElementById('out');
   if (!file) return;
   out.textContent = 'Загружаю…';
   const r = new FileReader();
-  r.onload = () => google.script.run.withSuccessHandler((t) => (out.textContent = t))
+  r.onload = () => google.script.run.withSuccessHandler((t) => { out.textContent = t; document.getElementById('close').hidden = false; })
     .withFailureHandler((err) => (out.textContent = 'Ошибка: ' + err.message)).importCsv(r.result);
   r.readAsText(file, 'utf-8');
 };
