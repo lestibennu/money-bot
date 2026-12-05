@@ -13,6 +13,7 @@ const E = win.Engine;
 
 // простой разбор CSV: поля в кавычках могут содержать запятые и переводы строк
 function csv(text) {
+  text = text.replace(/^\ufeff/, ''); // метка кодировки в начале файла: иначе первый заголовок станет «\ufeffid»
   const rows = [[]];
   let f = '', q = false;
   for (let i = 0; i < text.length; i++) {
