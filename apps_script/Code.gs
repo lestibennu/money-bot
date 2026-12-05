@@ -28,9 +28,17 @@ function setup() {
   if (!prop('JOIN_CODE')) setProp('JOIN_CODE', Utilities.getUuid().replace(/-/g, '').slice(0, 12));
   if (!prop('APP_PASSWORD')) setProp('APP_PASSWORD', String(Math.floor(Math.random() * 900000) + 100000));
   tg('deleteWebhook', {});
-  ScriptApp.getProjectTriggers().forEach((t) => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('sync').timeBased().everyMinutes(1).create();
-  ScriptApp.newTrigger('daily').timeBased().atHour(21).everyDays(1).create();
+  // Google иногда отвечает «ошибка сервера» на удаление триггера: один не удалился, запуск из-за этого падать не должен
+  ScriptApp.getProjectTriggers().forEach((t) => {
+    try {
+      ScriptApp.deleteTrigger(t);
+    } catch (e) {
+      console.log('триггер не удалился: ' + e);
+    }
+  });
+  const have = ScriptApp.getProjectTriggers().map((t) => t.getHandlerFunction());
+  if (have.indexOf('sync') < 0) ScriptApp.newTrigger('sync').timeBased().everyMinutes(1).create();
+  if (have.indexOf('daily') < 0) ScriptApp.newTrigger('daily').timeBased().atHour(21).everyDays(1).create();
   const page = prop('PAGE_URL'), api = prop('API_URL');
   if (page && api) {
     tg('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Траты', web_app: { url: page + '?api=' + encodeURIComponent(api) } } });
