@@ -324,8 +324,13 @@ function rows(name) {
 }
 
 // Ячейка как текст без оглядки на язык таблицы: в русской 21.76 показывается «21,76», а дата «05.12.2026», расчёт видел бы ноль
+let TZ = '';
 function plain(v) {
-  if (v instanceof Date) return Utilities.formatDate(v, book().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  if (v instanceof Date) {
+    // у таблицы пояс бывает пустым, а formatDate без пояса падает: берём пояс проекта, иначе бангкокский
+    TZ = TZ || String(book().getSpreadsheetTimeZone() || '') || Session.getScriptTimeZone() || 'Asia/Bangkok';
+    return Utilities.formatDate(v, TZ, 'yyyy-MM-dd');
+  }
   return v === null || v === undefined ? '' : String(v);
 }
 
@@ -348,11 +353,30 @@ const today = () => Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd
 const addDays = (d, n) => Utilities.formatDate(new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000), 'UTC', 'yyyy-MM-dd');
 
 
-/* ---------- выписка банка: лист import -> ops ---------- */
+/* ---------- выписка банка: файл CSV -> ops ---------- */
 
-// Меню в самой таблице. Выписку кладут на лист import (Файл, Импорт, «Заменить текущий лист»), в ops уходят только новые строки
+// Меню в самой таблице: «Траты», «Загрузить выписку». Открывается окно с выбором файла, который прислал Claude
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('Траты').addItem('Перенести выписку с листа import', 'importSheet').addToUi();
+  SpreadsheetApp.getUi().createMenu('Траты').addItem('Загрузить выписку', 'importDialog').addToUi();
+}
+
+function importDialog() {
+  const html = HtmlService.createHtmlOutput(`<div style="font:14px/20px sans-serif">
+<p>Выберите файл выписки, который прислал Claude. Повторная загрузка ничего не задвоит</p>
+<input type="file" id="f" accept=".csv,text/csv">
+<p id="out" style="white-space:pre-wrap"></p></div>
+<script>
+document.getElementById('f').onchange = (e) => {
+  const file = e.target.files[0], out = document.getElementById('out');
+  if (!file) return;
+  out.textContent = 'Загружаю…';
+  const r = new FileReader();
+  r.onload = () => google.script.run.withSuccessHandler((t) => (out.textContent = t))
+    .withFailureHandler((err) => (out.textContent = 'Ошибка: ' + err.message)).importCsv(r.result);
+  r.readAsText(file, 'utf-8');
+};
+</script>`).setWidth(460).setHeight(300);
+  SpreadsheetApp.getUi().showModalDialog(html, 'Загрузить выписку');
 }
 
 // Что делать с каждой строкой выписки. id строки = номер операции в банке, поэтому повтор той же выписки ничего не задвоит.
@@ -368,34 +392,35 @@ function importPlan(have, incoming) {
   return incoming.map((o) => (ids[o.id] ? 'уже есть' : same[key(o)] ? 'похоже на внесённое вручную: ' + same[key(o)] : 'добавить'));
 }
 
-function importSheet() {
-  const src = book().getSheetByName('import');
-  if (!src || src.getLastRow() < 2) throw new Error('На листе import нет строк: Файл, Импорт, загрузить CSV');
-  const vals = src.getDataRange().getValues(), head = vals[0].map(String);
-  let col = head.indexOf('status');
-  if (col < 0) col = head.length;
-  const list = vals.slice(1).map((r) => head.reduce((a, h, i) => ((a[h] = plain(r[i])), a), {}));
+// Текст файла -> новые строки в ops. Возвращает отчёт для окна
+function importCsv(text) {
+  const grid = Utilities.parseCsv(String(text).replace(/^\ufeff/, ''));
+  const head = (grid[0] || []).map(String);
+  if (head.indexOf('id') < 0 || head.indexOf('amount') < 0) throw new Error('Это не файл выписки: нет колонок id и amount');
+  const list = grid.slice(1).filter((r) => r.join('')).map((r) => head.reduce((a, h, i) => ((a[h] = r[i] === undefined ? '' : r[i]), a), {}));
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) throw new Error('Таблица занята, попробуйте через минуту');
   try {
-    const status = importPlan(rows('ops'), list), add = [];
+    const status = importPlan(rows('ops'), list), add = [], notes = [];
     list.forEach((o, i) => {
-      if (status[i] !== 'добавить') return;
+      if (status[i] !== 'добавить') {
+        if (status[i] !== 'уже есть') notes.push(o.date + ' ' + o.amount + ' ' + o.cur + ' ' + o.descr + ': ' + status[i]);
+        return;
+      }
       try {
         const rec = clean(o, { name: '', owner: true });
         add.push(SCHEMA.ops.map((c) => rec[c]));
-        status[i] = 'добавлено';
       } catch (e) {
-        status[i] = 'ошибка: ' + e.message;
+        status[i] = 'ошибка';
+        notes.push(o.date + ' ' + o.descr + ': ' + e.message);
       }
     });
     const sh = sheet('ops');
     if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, SCHEMA.ops.length).setValues(add);
-    src.getRange(1, col + 1, status.length + 1, 1).setValues([['status']].concat(status.map((x) => [x])));
     fillRates([...new Set(list.map((o) => o.date).filter(Boolean))]);
     const n = (t) => status.filter((x) => x.indexOf(t) === 0).length;
-    SpreadsheetApp.getUi().alert('Добавлено: ' + n('добавлено') + '. Уже были: ' + n('уже есть') +
-      '. Похоже на ручной ввод: ' + n('похоже') + '. Ошибок: ' + n('ошибка') + '. Подробности в колонке status на листе import');
+    return 'Добавлено: ' + add.length + '. Уже были: ' + n('уже есть') + '. Похоже на ручной ввод: ' + n('похоже') + '. Ошибок: ' + n('ошибка') +
+      (notes.length ? '\n\nНе добавлены:\n' + notes.slice(0, 15).join('\n') : '');
   } finally {
     lock.releaseLock();
   }

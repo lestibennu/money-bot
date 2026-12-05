@@ -93,3 +93,46 @@ test('ячейки читаются точкой, а не запятой рус�
   assert.equal(sandbox.plain(''), '');
   assert.equal(sandbox.plain(null), '');
 });
+
+// Песочница, похожая на настоящий Apps Script: formatDate без пояса падает, как падал у Кости 05.12
+function realisticBox(sheetTz) {
+  const box = Object.assign({}, sandbox, {
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => 'x', setProperty: () => {} }) },
+    SpreadsheetApp: { openById: () => ({ getSpreadsheetTimeZone: () => sheetTz }) },
+    Session: { getScriptTimeZone: () => 'Asia/Bangkok' },
+    Utilities: {
+      getUuid: () => 'uuid',
+      formatDate: (d, tz) => {
+        if (typeof tz !== 'string' || !tz) throw new Error('Недопустимый аргумент: timezone');
+        return d.toLocaleDateString('sv-SE', { timeZone: tz });
+      },
+      parseCsv: (t) => t.trim().split('\n').map((l) => l.split(',')), // в тестовом файле нет кавычек
+    },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Code.gs'), 'utf8'), box);
+  return box;
+}
+
+test('дата из ячейки читается, даже когда у таблицы пустой часовой пояс', () => {
+  for (const tz of [null, '', 'Asia/Bangkok']) {
+    const box = realisticBox(tz);
+    const d = vm.runInContext("new Date('2026-12-05T00:00:00+07:00')", box); // дата из «мира» песочницы, как ячейка в Apps Script
+    assert.equal(box.plain(d), '2026-12-05', 'пояс таблицы: ' + tz);
+  }
+});
+
+test('загрузка файла выписки: новое добавляется, повтор пропускается, чужой файл отбивается', () => {
+  const box = realisticBox('Asia/Bangkok'), added = [];
+  box.rows = () => [{ id: 'visa7254:1', date: '2026-12-01', amount: '452', cur: 'THB', account: 'Visa $', deleted: '' }];
+  box.sheet = () => ({ getLastRow: () => 800, getRange: () => ({ setValues: (v) => added.push(...v) }) });
+  box.fillRates = () => [];
+  const csv = '﻿id,kind,date,amount,cur,account,category,descr\n' +
+    'visa7254:1,expense,2026-12-01,452,THB,Visa $,еда,Grab\n' +
+    'visa7254:2,expense,2026-12-02,685,THB,Visa $,такси,такси Bolt\n';
+  const report = box.importCsv(csv);
+  assert.match(report, /^Добавлено: 1\. Уже были: 1\./);
+  assert.equal(added.length, 1);
+  assert.equal(added[0][0], 'visa7254:2');
+  assert.throws(() => box.importCsv('a,b\n1,2\n'), /не файл выписки/);
+});
