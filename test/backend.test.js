@@ -55,3 +55,20 @@ test('участник не может записать сверку остат�
 test('удаление помечает строку, а не стирает её', () => {
   assert.equal(sandbox.clean(Object.assign({}, ok, { deleted: 'true' }), who).deleted, 'true');
 });
+
+test('пароль: верный пускает, неверный и пустой нет, без пароля в свойствах не пускаем никого', () => {
+  const props = { APP_PASSWORD: '482913' }, store = {};
+  const box = Object.assign({}, sandbox, {
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props[k] || '', setProperty: (k, v) => (props[k] = v) }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => store[k] || null, put: (k, v) => (store[k] = v), remove: (k) => delete store[k] }) },
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Code.gs'), 'utf8'), box);
+  assert.doesNotThrow(() => box.checkPass('1', '482913'));
+  assert.throws(() => box.checkPass('1', '12345678'), /NEED_PASS/);
+  assert.throws(() => box.checkPass('1', ''), /NEED_PASS/);
+  assert.throws(() => box.checkPass('1', undefined), /NEED_PASS/);
+  for (let i = 0; i < 5; i++) assert.throws(() => box.checkPass('2', 'мимо'));
+  assert.throws(() => box.checkPass('2', '482913'), /Слишком много/); // после пяти промахов даже верный ждёт 10 минут
+  props.APP_PASSWORD = '';
+  assert.throws(() => box.checkPass('3', ''), /Пароль не задан/);
+});

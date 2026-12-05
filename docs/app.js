@@ -17,7 +17,7 @@
 
   const S = { me: { owner: false, name: '' }, ops: [], plan: [], rates: [], code: '',
     tab: 'add', draft: null, range: null, basis: 'u', open: null, hidden: { lines: [], rows: [] }, edit: null, queue: [],
-    pass: '', locked: false, bad: '' };
+    pass: '', passHash: '', locked: true, bad: '', trying: false };
   const $app = document.getElementById('app');
   const esc = (s) => String(s === undefined || s === null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   // тысячи узким неразрывным пробелом, дробная часть запятой, минус настоящий (гайд по числам)
@@ -32,13 +32,19 @@
   /* ---------- память телефона: страница открывается сразу и работает без сети ---------- */
 
   const KEY = 'money-cache';
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ ops: S.ops, plan: S.plan, rates: S.rates, queue: S.queue, me: S.me, pass: S.pass })); } catch (e) { /* без хранилища просто не кэшируем */ } };
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ ops: S.ops, plan: S.plan, rates: S.rates, queue: S.queue, me: S.me, passHash: S.passHash })); } catch (e) { /* без хранилища просто не кэшируем */ } };
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } };
 
   async function api(action, data) {
     if (!API) return window.MockApi(action, JSON.parse(JSON.stringify(Object.assign({ pass: S.pass }, data || {}))));
     const body = JSON.stringify(Object.assign({ action, pass: S.pass, initData: tg ? tg.initData : '' }, data));
-    const j = await (await fetch(API, { method: 'POST', body })).json();
+    let res;
+    try {
+      res = await fetch(API, { method: 'POST', body });
+    } catch (e) {
+      throw Object.assign(new Error('Нет связи с сервером'), { offline: true });
+    }
+    const j = await res.json(); // вместо JSON пришла страница Google: это ошибка сервера, не «нет сети»
     if (j.error) throw Object.assign(new Error(j.error), { busy: !!j.busy });
     return j;
   }
@@ -95,7 +101,7 @@
       <div class="form">
         <h2 style="margin-bottom:4px">Траты</h2>
         <div class="hint">Введите пароль, чтобы открыть</div>
-        <input id="pass" inputmode="numeric" type="password" autocomplete="off" placeholder="••••••" style="margin-top:16px" aria-label="Пароль">
+        <input id="pass" type="password" autocomplete="off" placeholder="••••••" style="margin-top:16px" aria-label="Пароль">
         <div class="err">${esc(S.bad)}</div>
         <button class="btn main wide" id="pass-go" style="margin-top:4px">Войти</button>
       </div></div>`;
@@ -367,16 +373,36 @@
     toast(del ? 'Запись удалена' : 'Сохранено');
   }
 
+  const hash = async (p) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('money-bot:' + p))))
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+
+  // Экран открывается только тут и только после «да» сервера. Любая другая ошибка оставляет его запертым
   async function tryPass() {
+    if (S.trying) return;
     const el = document.getElementById('pass');
-    S.pass = el ? el.value.trim() : '';
+    const pass = el ? el.value.trim() : '';
+    if (!pass) { S.bad = 'Введите пароль'; return paint(); }
+    S.pass = pass;
     S.bad = '';
+    S.trying = true;
     try {
-      await boot();
-    } catch (e) {
-      S.bad = /NEED_PASS/.test(e.message) ? 'Неверный пароль' : e.message;
-      S.pass = '';
-      paint();
+      const h = await hash(pass);
+      try {
+        await boot();
+        S.passHash = h;
+        save();
+      } catch (e) {
+        if (e.offline && S.passHash && S.passHash === h) { // сети нет, а пароль тот же, что сервер принял в прошлый раз
+          S.locked = false;
+          paint();
+          return toast('Нет связи, работаем по памяти телефона');
+        }
+        S.pass = '';
+        S.bad = /NEED_PASS/.test(e.message) ? 'Неверный пароль' : e.message;
+        paint();
+      }
+    } finally {
+      S.trying = false;
     }
   }
 
@@ -400,17 +426,9 @@
       document.documentElement.dataset.theme = tg.colorScheme === 'dark' ? 'dark' : 'light';
     }
     const cached = load();
-    if (cached) Object.assign(S, { ops: cached.ops || [], plan: cached.plan || [], rates: cached.rates || [], queue: cached.queue || [], me: cached.me || S.me, pass: cached.pass || '' });
-    S.locked = true;
-    paint();
-    try {
-      await boot();
-    } catch (e) {
-      if (/NEED_PASS/.test(e.message)) return paint(); // пароль не сохранён или поменялся: спросим
-      S.locked = false;
-      paint();
-      toast(cached ? 'Нет связи, работаем по памяти телефона' : 'Не удалось загрузить: ' + (e.message || e), !cached);
-    }
+    if (cached) Object.assign(S, { ops: cached.ops || [], plan: cached.plan || [], rates: cached.rates || [], queue: cached.queue || [], me: cached.me || S.me, passHash: cached.passHash || '' });
+    save(); // стирает пароль, который прошлая версия страницы запомнила в телефоне
+    paint(); // только экран пароля: к серверу идём после ввода, чтобы ответ не открыл экран сам
   }
 
   // Берёт данные с сервера. Пароль не подошёл: ошибка NEED_PASS, экран остаётся запертым
@@ -419,7 +437,7 @@
     const mine = {};
     S.queue.forEach((o) => (mine[o.id] = o)); // то, что ещё не ушло, важнее серверного
     S.ops = st.ops.map((o) => mine[o.id] || o).concat(S.queue.filter((o) => !st.ops.some((x) => x.id === o.id)));
-    Object.assign(S, { plan: st.plan, rates: st.rates, me: st.me, code: st.code, locked: false, bad: '' });
+    Object.assign(S, { plan: st.plan, rates: st.rates, me: st.me, code: st.code, locked: false, bad: '' }); // сюда доходим только если сервер принял пароль
     save();
     paint();
     flush();

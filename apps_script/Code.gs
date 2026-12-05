@@ -130,7 +130,7 @@ function checkInit(initData) {
 // Пять промахов подряд: десять минут паузы на этого человека, чтобы пароль нельзя было перебрать
 function checkPass(id, pass) {
   const need = prop('APP_PASSWORD');
-  if (!need) return;
+  if (!need) throw new Error('Пароль не задан: Настройки проекта, Свойства скрипта, APP_PASSWORD'); // без пароля не пускаем никого
   const cache = CacheService.getScriptCache(), key = 'p' + id, miss = Number(cache.get(key) || 0);
   if (miss >= 5) throw new Error('Слишком много попыток, подождите 10 минут');
   if (String(pass || '') === need) {
