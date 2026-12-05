@@ -1,0 +1,57 @@
+// Проверка серверных правил из apps_script/Code.gs: что кладём в таблицу и что отбиваем.
+// Apps Script в node не запускается, поэтому подставляем заглушки его сервисов. Запуск: node --test test/
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const sandbox = {
+  PropertiesService: { getScriptProperties: () => ({ getProperty: () => '', setProperty: () => {} }) },
+  SpreadsheetApp: { getActiveSpreadsheet: () => null },
+  Utilities: { formatDate: () => '2026-12-05', getUuid: () => 'uuid' },
+  UrlFetchApp: {}, CacheService: {}, LockService: {}, ScriptApp: {}, ContentService: {}, Logger: { log: () => {} }, console,
+};
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'apps_script', 'Code.gs'), 'utf8'), sandbox);
+const who = { name: 'Костя', owner: true };
+const ok = { id: 'a1', kind: 'expense', date: '2026-12-05', amount: 372, cur: 'THB' };
+
+test('запись чистится до известных полей', () => {
+  const r = sandbox.clean(Object.assign({ лишнее: 'ждёт' }, ok), who);
+  assert.equal(r.лишнее, undefined);
+  assert.equal(r.author, 'Костя');
+  assert.equal(r.source, 'app');
+  assert.equal(r.deleted, '');
+  // колонки листа ops: const из Code.gs в песочницу не попадает, поэтому список продублирован тут
+  const COLS = ['id', 'kind', 'date', 'use_date', 'use_to', 'amount', 'cur', 'account', 'category', 'descr', 'note',
+    'mode', 'wallet', 'units', 'parent', 'amount2', 'cur2', 'account2', 'author', 'source', 'comp', 'rare', 'created', 'deleted'];
+  assert.deepEqual(Object.keys(r).sort(), COLS.slice().sort());
+});
+
+test('без id, с чужим типом, кривой датой, нулём или чужой валютой не пускаем', () => {
+  const bad = (patch, why) => assert.throws(() => sandbox.clean(Object.assign({}, ok, patch), who), undefined, why);
+  bad({ id: '' }, 'без id');
+  bad({ kind: 'что-то' }, 'чужой тип');
+  bad({ date: '05.12.2026' }, 'кривая дата');
+  bad({ amount: 0 }, 'ноль');
+  bad({ amount: -5 }, 'минус');
+  bad({ cur: 'GBP' }, 'чужая валюта');
+});
+
+test('отметка занятия идёт без суммы', () => {
+  const r = sandbox.clean({ id: 'u1', kind: 'use', date: '2026-12-05', parent: 'a1' }, who);
+  assert.equal(r.parent, 'a1');
+  assert.equal(r.amount, '');
+});
+
+test('участник не может записать сверку остатка или доход', () => {
+  const member = { name: 'Алёна', owner: false };
+  assert.throws(() => sandbox.clean({ id: 'b1', kind: 'balance', date: '2026-12-05', amount: 100, cur: 'THB' }, member));
+  assert.throws(() => sandbox.clean({ id: 't1', kind: 'topup', date: '2026-12-05', amount: 100, cur: 'THB' }, member));
+  assert.ok(sandbox.clean({ id: 'e1', kind: 'expense', date: '2026-12-05', amount: 100, cur: 'THB' }, member)); // траты можно
+  assert.ok(sandbox.clean({ id: 'b2', kind: 'balance', date: '2026-12-05', amount: 100, cur: 'THB' }, { name: 'Костя', owner: true }));
+});
+
+test('удаление помечает строку, а не стирает её', () => {
+  assert.equal(sandbox.clean(Object.assign({}, ok, { deleted: 'true' }), who).deleted, 'true');
+});

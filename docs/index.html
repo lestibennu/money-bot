@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Траты</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  /* Цвета и размеры из дизайн-системы Сало (ink, graphite, brand) и гайдов DSGN в Confluence, как в мини-аппе падела.
+     От Telegram берём только светлую или тёмную тему: app.js ставит data-theme по tg.colorScheme.
+     Новые цвета не придумываем, всё через переменные ниже. Кегли: 23 заголовок экрана, 17 поля и заголовки, 15 текст, 13 подписи */
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Roboto', system-ui, sans-serif;
+    --page: #f2f4f5;               /* ink 50: фон экрана */
+    --card: #ffffff;               /* карточки и шапка */
+    --sheet: #fff;
+    --bg2: #f2f4f5;                /* подложки внутри карточки: поля, плитки, чипы */
+    --text: #0c131d;               /* ink 800 */
+    --hint: #5a6472;               /* ink 500: подписи */
+    --hint2: #848f9d;              /* ink 400: номера строк */
+    --tab: rgba(90, 100, 114, .6); /* неактивная вкладка */
+    --line: #dbdfe5;               /* ink 150: рамки полей */
+    --line2: #dbdfe5;              /* разделители строк */
+    --link: #0a64dd;               /* brand 800: синий текст */
+    --btn: #0c73fe;                /* brand 500: нажимаемое */
+    --btn-text: #fff;
+    --brand-soft: #edf4ff;         /* brand 25: выбранный чип */
+    --btn2: rgba(67, 83, 106, .08);/* вторичная кнопка */
+    --track: rgba(17, 33, 56, .12);/* дорожка переключателя */
+    --seg-on: #fff;
+    --ok: #0e7e25; --warn: #ab5600; --danger: #c12c3c;
+    --ok-soft: #e7f4e9; --warn-soft: #fdf0dd; --danger-soft: #fdecee;
+    --toast: rgba(12, 19, 29, .95);
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --page: #141414; --card: #1d1e20; --sheet: #2e3035; --bg2: rgba(255, 255, 255, .08); --text: #eeefef; --hint: #8a8f94; --hint2: #8a8f94;
+    --tab: rgba(138, 143, 148, .6); --line: #3d3f43; --line2: #2e3035; --link: #74b2f5; --btn: #1781f3; --brand-soft: rgba(23, 129, 243, .16);
+    --btn2: rgba(255, 255, 255, .12); --track: rgba(255, 255, 255, .12); --seg-on: #3d3f43;
+    --ok: #4ec165; --warn: #faaf2e; --danger: #f66a78;
+    --ok-soft: rgba(78, 193, 101, .16); --warn-soft: rgba(250, 175, 46, .16); --danger-soft: rgba(246, 106, 120, .16);
+    --toast: #3d3f43; color-scheme: dark; } }
+  :root[data-theme="dark"] {
+    --page: #141414; --card: #1d1e20; --sheet: #2e3035; --bg2: rgba(255, 255, 255, .08); --text: #eeefef; --hint: #8a8f94; --hint2: #8a8f94;
+    --tab: rgba(138, 143, 148, .6); --line: #3d3f43; --line2: #2e3035; --link: #74b2f5; --btn: #1781f3; --brand-soft: rgba(23, 129, 243, .16);
+    --btn2: rgba(255, 255, 255, .12); --track: rgba(255, 255, 255, .12); --seg-on: #3d3f43;
+    --ok: #4ec165; --warn: #faaf2e; --danger: #f66a78;
+    --ok-soft: rgba(78, 193, 101, .16); --warn-soft: rgba(250, 175, 46, .16); --danger-soft: rgba(246, 106, 120, .16);
+    --toast: #3d3f43; color-scheme: dark; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/20px var(--font);
+         padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  button, input, select { font: inherit; color: inherit; }
+
+  header { position: sticky; top: 0; z-index: 2; display: flex; padding: 0 8px; background: var(--card); border-bottom: 1px solid var(--line2); }
+  header button { flex: 1; min-height: 46px; padding: 0 4px; background: none; border: 0; color: var(--tab); font-weight: 600; font-size: 15px;
+                  box-shadow: inset 0 -2px 0 transparent; cursor: pointer; }
+  header button.on { color: var(--text); box-shadow: inset 0 -2px 0 var(--btn); }
+  main { padding: 16px; max-width: 640px; margin: 0 auto; }
+
+  h2 { margin: 0 0 12px; font-size: 23px; line-height: 28px; }
+  h3 { margin: 0 0 8px; font-size: 17px; line-height: 22px; }
+  .card { background: var(--card); border-radius: 16px; padding: 16px; margin-bottom: 12px; }
+  .hint { color: var(--hint); font-size: 13px; line-height: 18px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .grow { flex: 1; min-width: 0; }
+  label { display: block; font-size: 13px; line-height: 18px; color: var(--hint); margin: 12px 0 4px; }
+  label:first-child { margin-top: 0; }
+
+  input, select { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; width: 100%;
+                  min-height: 44px; font-size: 17px; line-height: 22px; }
+  input.sum { font-size: 32px; line-height: 38px; font-weight: 700; text-align: center; min-height: 64px; font-variant-numeric: tabular-nums; }
+
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; background: var(--btn2); color: var(--text);
+         border: 0; padding: 0 16px; border-radius: 12px; font-size: 15px; line-height: 20px; font-weight: 600; cursor: pointer;
+         transition: transform .1s, background-color .2s ease-in-out; }
+  .btn:active { transform: scale(.95); transition: transform .15s cubic-bezier(.6, 1, .8, 1); }
+  .btn.wide { width: 100%; min-height: 52px; font-size: 17px; }
+  .btn.main { background: var(--btn); color: var(--btn-text); }
+  .btn.on { background: var(--brand-soft); color: var(--link); }
+  .btn.quiet { background: none; color: var(--link); }
+  .btn.del { color: var(--danger); }
+  .btn:disabled { opacity: .5; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chips .btn { min-height: 44px; padding: 0 14px; border-radius: 999px; }
+
+  .seg { display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--track); }
+  .seg button { flex: 1; min-height: 36px; background: none; border: 0; color: var(--text); font-weight: 600; font-size: 15px; padding: 0 4px;
+                border-radius: 8px; cursor: pointer; transition: background-color .2s ease-in-out; }
+  .seg button.on { background: var(--seg-on); }
+
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { color: var(--hint); font-weight: 600; font-size: 13px; line-height: 18px; text-align: right; padding: 0 0 8px; }
+  th:first-child { text-align: left; }
+  td { padding: 10px 0; border-top: 1px solid var(--line2); text-align: right; white-space: nowrap; }
+  td + td, th + th { padding-left: 12px; }
+  td:first-child { text-align: left; white-space: normal; }
+  tr:first-child td { border-top: 0; }
+  tr.tap td { cursor: pointer; }
+  tr.tot td { font-weight: 700; border-top: 2px solid var(--line); }
+  .mut { color: var(--hint); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; vertical-align: 1px; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.over { background: var(--danger); }
+  .bar { height: 6px; border-radius: 3px; background: var(--bg2); overflow: hidden; margin-top: 6px; max-width: 160px; }
+  .bar i { display: block; height: 100%; border-radius: 3px; }
+  .queue { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--brand-soft); color: var(--link);
+           font-size: 13px; line-height: 20px; font-weight: 600; }
+
+  .sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); display: flex; align-items: flex-end; z-index: 8; }
+  .sheet > div { background: var(--sheet); width: 100%; max-height: 90vh; overflow: auto; border-radius: 20px 20px 0 0; padding: 16px;
+                 padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+  #toast { position: fixed; left: 16px; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); background: var(--toast); color: #fff;
+           padding: 12px 16px; border-radius: 12px; display: none; z-index: 9; font-size: 15px; line-height: 20px;
+           animation: pop .3s cubic-bezier(.25, 1, .5, 1); }
+  #toast.err { background: var(--danger); }
+  @keyframes pop { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1); } }
+
+  /* Экран пароля: пока не вошли, сверху падают деньги. Только CSS, без картинок и библиотек */
+  .lock { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px;
+          background: var(--page); z-index: 10; overflow: hidden; }
+  .lock .form { width: 100%; max-width: 320px; position: relative; z-index: 1; text-align: center; }
+  .lock input { text-align: center; font-size: 28px; line-height: 34px; font-weight: 700; letter-spacing: .2em;
+                font-variant-numeric: tabular-nums; min-height: 64px; }
+  .lock .err { color: var(--danger); font-size: 13px; line-height: 18px; min-height: 18px; margin-top: 8px; }
+  .lock.bad .form { animation: shake .3s cubic-bezier(.6, 1, .8, 1); }
+  @keyframes shake { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+  .rain { position: absolute; inset: 0; pointer-events: none; }
+  .rain span { position: absolute; top: -10vh; font-size: 28px; line-height: 1; opacity: .5; color: var(--hint2);
+               animation: fall linear infinite; }
+  @keyframes fall {
+    0% { transform: translateY(-10vh) rotate(0deg); opacity: 0; }
+    10% { opacity: .5; }
+    100% { transform: translateY(110vh) rotate(260deg); opacity: .5; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header id="tabs" hidden></header>
+<main id="app"></main>
+<div id="toast"></div>
+<script src="engine.js"></script>
+<script src="mock.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
