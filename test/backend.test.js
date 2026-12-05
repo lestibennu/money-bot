@@ -72,3 +72,24 @@ test('пароль: верный пускает, неверный и пусто�
   props.APP_PASSWORD = '';
   assert.throws(() => box.checkPass('3', ''), /Пароль не задан/);
 });
+
+test('выписка: повтор не задваивает, ручной ввод той же траты не дублирует', () => {
+  const have = [
+    { id: 'visa7254:111', date: '2026-12-01', amount: '452', cur: 'THB', account: 'Visa $', deleted: '' },
+    { id: 'a9', date: '2026-12-02', amount: '685.0', cur: 'THB', account: 'Visa $', deleted: '', descr: 'Bolt' },
+    { id: 'a10', date: '2026-12-03', amount: '100', cur: 'THB', account: 'Visa $', deleted: 'true', descr: 'удалённая' },
+  ];
+  const st = sandbox.importPlan(have, [
+    { id: 'visa7254:111', date: '2026-12-01', amount: '452', cur: 'THB', account: 'Visa $' },
+    { id: 'visa7254:222', date: '2026-12-02', amount: '685', cur: 'THB', account: 'Visa $' },
+    { id: 'visa7254:333', date: '2026-12-02', amount: '685', cur: 'THB', account: 'наличные ฿' },
+    { id: 'visa7254:444', date: '2026-12-03', amount: '100', cur: 'THB', account: 'Visa $' },
+  ]);
+  assert.deepEqual(st, ['уже есть', 'похоже на внесённое вручную: Bolt', 'добавить', 'добавить']);
+});
+
+test('ячейки читаются точкой, а не запятой русской таблицы', () => {
+  assert.equal(sandbox.plain(21.76), '21.76');
+  assert.equal(sandbox.plain(''), '');
+  assert.equal(sandbox.plain(null), '');
+});

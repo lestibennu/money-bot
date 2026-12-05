@@ -7,9 +7,12 @@
   const E = window.Engine;
   const tg = window.Telegram && Telegram.WebApp && Telegram.WebApp.initData ? Telegram.WebApp : null;
   const API = new URLSearchParams(location.search).get('api') || '';
-  const CATS = ['еда', 'такси', 'быт', 'здоровье', 'массаж', 'покупки', 'подарки', 'отдых', 'спорт', 'хобби', 'жильё', 'подписка', 'связь', 'путешествия', 'прочее'];
-  const PAYS = [['฿ наличные', 'THB', 'наличные ฿'], ['฿ картой', 'THB', 'Visa $'], ['₽ Т-Банк', 'RUB', 'Т-Банк ₽'],
-    ['$ картой', 'USD', 'Visa $'], ['$ наличные', 'USD', 'наличные $'], ['RM картой', 'MYR', 'Visa $']];
+  const CATS = ['еда', 'такси', 'быт', 'здоровье', 'массаж', 'покупки', 'подарки', 'отдых', 'спорт', 'хобби', 'жильё', 'подписка', 'связь', 'путешествия', 'налоги', 'прочее'];
+  const PAYS = [['฿ наличные', 'THB', 'наличные ฿'], ['$ наличные', 'USD', 'наличные $'],
+    ['฿ картой', 'THB', 'Visa $'], ['$ картой', 'USD', 'Visa $'], ['RM картой', 'MYR', 'Visa $'], ['₽ Т-Банк', 'RUB', 'Т-Банк ₽']];
+  const kindOf = (account) => (/налич/i.test(account || '') ? 'cash' : 'plastic'); // не «card»: этот класс уже у карточек страницы
+  const ICON = { cash: '💵', plastic: '💳' };
+  const accTag = (account) => (account ? `<span class="acc ${kindOf(account)}">${ICON[kindOf(account)]}&nbsp;${esc(account)}</span>` : '');
   const SYM = { THB: '฿', RUB: '₽', USD: '$', EUR: '€', MYR: 'RM' };
   const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
   const MONTH = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
@@ -65,7 +68,7 @@
       const ids = batch.map((o) => o.id);
       S.queue = S.queue.filter((o) => ids.indexOf(o.id) < 0);
       save();
-      paint();
+      paintTabs();
       if (S.queue.length) setTimeout(flush, 300);
     } catch (e) {
       setTimeout(flush, 15000); // нет сети или сервер занят: повторим позже, запись уже у человека на экране
@@ -109,15 +112,19 @@
     if (el) el.focus();
   }
 
-  function paint() {
-    if (S.locked) return lockView();
-    const data = E.build(S.ops, S.rates);
+  function paintTabs() {
+    if (S.locked) return;
     const tabs = TABS.filter((t) => t[0] !== 'balance' || S.me.owner);
     const head = document.getElementById('tabs');
     head.hidden = false;
     head.innerHTML = tabs.map(([k, nm]) => `<button data-tab="${k}" class="${S.tab === k ? 'on' : ''}">${nm}${
       k === 'add' && S.queue.length ? ` <span class="queue">${S.queue.length}</span>` : ''}</button>`).join('');
-    $app.innerHTML = VIEW[S.tab](data) + (S.edit ? sheetFor(S.edit) : '');
+  }
+
+  function paint() {
+    if (S.locked) return lockView();
+    paintTabs();
+    $app.innerHTML = VIEW[S.tab](E.build(S.ops, S.rates)) + (S.edit ? sheetFor(S.edit) : '');
   }
 
   const VIEW = {};
@@ -132,7 +139,7 @@
       <div class="card">
         <input class="sum" id="amount" inputmode="decimal" placeholder="0" value="${esc(d.amount)}" aria-label="Сумма">
         <label>Чем платили</label>
-        <div class="chips">${PAYS.map((p, i) => `<button class="btn ${i === d.pay ? 'on' : ''}" data-pay="${i}">${esc(p[0])}</button>`).join('')}</div>
+        <div class="chips">${PAYS.map((p, i) => `<button class="btn ${kindOf(p[2])} ${i === d.pay ? 'on' : ''}" data-pay="${i}"><span aria-hidden="true">${ICON[kindOf(p[2])]}</span>${esc(p[0])}</button>`).join('')}</div>
         <label>${d.kind === 'expense' ? 'Что купили' : 'Откуда деньги'}</label>
         <input id="descr" placeholder="${d.kind === 'expense' ? '7-Eleven' : 'Зарплата'}" value="${esc(d.descr)}">
       </div>
@@ -162,11 +169,11 @@
     const d = S.draft, amount = parseFloat(String(d.amount).replace(',', '.').replace(/[\s  ]/g, ''));
     if (!(amount > 0)) return toast('Напишите сумму', true);
     const [, cur, account] = PAYS[d.pay];
+    S.draft = Object.assign(draft(d.kind), { pay: d.pay });
     putOp({ id: uid(), kind: d.kind, date: d.date, use_date: '', use_to: '', amount, cur, account,
       category: d.kind === 'expense' ? d.cat : 'пополнение', descr: d.descr || (d.kind === 'expense' ? d.cat : 'доход'),
       note: '', mode: 'now', wallet: '', units: 1, parent: '', amount2: '', cur2: '', account2: '',
       author: S.me.name, source: 'app', comp: '', rare: '', created: new Date().toISOString().slice(0, 19), deleted: '' });
-    S.draft = draft(d.kind);
     toast(d.kind === 'expense' ? 'Трата записана' : 'Доход записан');
     if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
   }
@@ -260,7 +267,7 @@
     return `<h2>Записи</h2>
       <div class="hint" style="margin-bottom:12px">Нажмите на запись, чтобы поправить сумму, статью, дату или удалить</div>
       <div class="card"><table>${list.map((o) => `<tr class="tap" data-op="${esc(o.id)}">
-        <td>${esc(o.descr || o.category)}<div class="hint">${dm(o.date)} · ${esc(kind[o.kind] || o.category)} · ${esc(o.author || '')}</div></td>
+        <td>${esc(o.descr || o.category)}<div class="hint">${dm(o.date)} · ${esc(kind[o.kind] || o.category)} · ${accTag(o.account)} · ${esc(o.author || '')}</div></td>
         <td>${money(o.cur, +o.amount)}</td></tr>`).join('')}</table></div>`;
   };
 
@@ -269,7 +276,7 @@
     if (!o) return '';
     return `<div class="sheet" id="sheet"><div>
       <h3>${esc(o.descr || o.category)}</h3>
-      <div class="hint">${esc(o.account || '')} · ${esc(o.author || '')}</div>
+      <div class="hint">${accTag(o.account)} · ${esc(o.author || '')}</div>
       <div class="row" style="margin-top:12px">
         <div class="grow"><label>Сумма</label><input id="e-amount" inputmode="decimal" value="${esc(o.amount)}"></div>
         <div class="grow"><label>Дата</label><input type="date" id="e-date" value="${esc(o.date)}"></div>
@@ -293,7 +300,7 @@
     let rub = 0;
     accounts.forEach((a) => b[a] && (rub += b[a].total * (R[b[a].cur] || 0)));
     return `<h2>Баланс</h2>
-      <div class="card"><table>${accounts.map((a) => `<tr class="tap" data-acc="${esc(a)}"><td>${esc(a)}
+      <div class="card"><table>${accounts.map((a) => `<tr class="tap" data-acc="${esc(a)}"><td>${accTag(a)}
         <div class="hint">${b[a] ? 'сверено ' + dm(b[a].snap.date) : 'нажмите, чтобы сверить'}</div></td>
         <td>${b[a] ? money(b[a].cur, b[a].total) : '<span class="mut">–</span>'}</td></tr>`).join('')}</table>
         <div class="hint" style="margin-top:12px">Всё вместе по курсу ЦБ: ${fmt(rub)}&#8239;₽ · ${fmt(R.THB ? rub / R.THB : 0)}&#8239;฿ · ${fmt(R.USD ? rub / R.USD : 0)}&#8239;$<br>

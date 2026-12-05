@@ -31,6 +31,7 @@
     --ok: #0e7e25; --warn: #ab5600; --danger: #c12c3c;
     --ok-soft: #e7f4e9; --warn-soft: #fdf0dd; --danger-soft: #fdecee;
     --toast: rgba(12, 19, 29, .95);
+    --card-acc: #8555f2; --card-acc-soft: #f3eefe;
   }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
     --page: #141414; --card: #1d1e20; --sheet: #2e3035; --bg2: rgba(255, 255, 255, .08); --text: #eeefef; --hint: #8a8f94; --hint2: #8a8f94;
@@ -38,14 +39,14 @@
     --btn2: rgba(255, 255, 255, .12); --track: rgba(255, 255, 255, .12); --seg-on: #3d3f43;
     --ok: #4ec165; --warn: #faaf2e; --danger: #f66a78;
     --ok-soft: rgba(78, 193, 101, .16); --warn-soft: rgba(250, 175, 46, .16); --danger-soft: rgba(246, 106, 120, .16);
-    --toast: #3d3f43; color-scheme: dark; } }
+    --toast: #3d3f43; --card-acc: #a98bf7; --card-acc-soft: rgba(133, 85, 242, .2); color-scheme: dark; } }
   :root[data-theme="dark"] {
     --page: #141414; --card: #1d1e20; --sheet: #2e3035; --bg2: rgba(255, 255, 255, .08); --text: #eeefef; --hint: #8a8f94; --hint2: #8a8f94;
     --tab: rgba(138, 143, 148, .6); --line: #3d3f43; --line2: #2e3035; --link: #74b2f5; --btn: #1781f3; --brand-soft: rgba(23, 129, 243, .16);
     --btn2: rgba(255, 255, 255, .12); --track: rgba(255, 255, 255, .12); --seg-on: #3d3f43;
     --ok: #4ec165; --warn: #faaf2e; --danger: #f66a78;
     --ok-soft: rgba(78, 193, 101, .16); --warn-soft: rgba(250, 175, 46, .16); --danger-soft: rgba(246, 106, 120, .16);
-    --toast: #3d3f43; color-scheme: dark; }
+    --toast: #3d3f43; --card-acc: #a98bf7; --card-acc-soft: rgba(133, 85, 242, .2); color-scheme: dark; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin: 0; background: var(--page); color: var(--text); font: 15px/20px var(--font);
          padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
@@ -79,6 +80,11 @@
   .btn.on { background: var(--brand-soft); color: var(--link); }
   .btn.quiet { background: none; color: var(--link); }
   .btn.del { color: var(--danger); }
+  .btn.cash, .acc.cash { color: var(--ok); }
+  .btn.plastic, .acc.plastic { color: var(--card-acc); }
+  .btn.cash.on { background: var(--ok-soft); }
+  .btn.plastic.on { background: var(--card-acc-soft); }
+  .acc { font-weight: 600; white-space: nowrap; }
   .btn:disabled { opacity: .5; }
   .chips { display: flex; gap: 8px; flex-wrap: wrap; }
   .chips .btn { min-height: 44px; padding: 0 14px; border-radius: 999px; }

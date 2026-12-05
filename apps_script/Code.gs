@@ -28,6 +28,7 @@ function setup() {
   if (!prop('JOIN_CODE')) setProp('JOIN_CODE', Utilities.getUuid().replace(/-/g, '').slice(0, 12));
   if (!prop('APP_PASSWORD')) setProp('APP_PASSWORD', String(Math.floor(Math.random() * 900000) + 100000));
   tg('deleteWebhook', {});
+  tg('deleteMyCommands', {}); // список команд прошлого бота (/cats, /notify и другие) больше не нужен
   // Google иногда отвечает «ошибка сервера» на удаление триггера: один не удалился, запуск из-за этого падать не должен
   ScriptApp.getProjectTriggers().forEach((t) => {
     try {
@@ -65,8 +66,8 @@ function daily() {
   fillRates();
   rows('users').forEach((u) => {
     if (u.role !== 'owner') return;
-    tg('sendMessage', { chat_id: u.tg_id, text: 'Вечер: внесите траты за сегодня, если ещё не внесли.',
-      reply_markup: { inline_keyboard: [[{ text: '💸 Открыть траты', web_app: { url: pageUrl() } }]] } });
+    tg('sendMessage', { chat_id: u.tg_id, text: 'Вечер: внесите траты за сегодня, если ещё не внесли. Кнопка «Траты» слева от поля ввода',
+      reply_markup: { remove_keyboard: true } });
   });
 }
 
@@ -271,8 +272,7 @@ function syncUpdates() {
 function onMessage(m) {
   const id = String(m.from.id), text = String(m.text || '').trim(), name = m.from.first_name || id;
   const users = rows('users'), me = users.find((u) => String(u.tg_id) === id);
-  const say = (t) => tg('sendMessage', { chat_id: m.chat.id, text: t,
-    reply_markup: { inline_keyboard: [[{ text: '💸 Открыть траты', web_app: { url: pageUrl() } }]] } });
+  const say = (t) => tg('sendMessage', { chat_id: m.chat.id, text: t, reply_markup: { remove_keyboard: true } });
   if (text === '/start') {
     if (!users.length) {
       upsert('users', { tg_id: id, name, role: 'owner', seen: today() }, 'tg_id');
@@ -319,8 +319,14 @@ function writeRow(sh, r, values) {
 function rows(name) {
   const sh = sheet(name);
   if (sh.getLastRow() < 2) return [];
-  const vals = sh.getRange(2, 1, sh.getLastRow() - 1, SCHEMA[name].length).getDisplayValues();
-  return vals.filter((r) => r.join('')).map((r) => SCHEMA[name].reduce((a, c, i) => ((a[c] = r[i]), a), {}));
+  const vals = sh.getRange(2, 1, sh.getLastRow() - 1, SCHEMA[name].length).getValues();
+  return vals.filter((r) => r.join('')).map((r) => SCHEMA[name].reduce((a, c, i) => ((a[c] = plain(r[i])), a), {}));
+}
+
+// Ячейка как текст без оглядки на язык таблицы: в русской 21.76 показывается «21,76», а дата «05.12.2026», расчёт видел бы ноль
+function plain(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, book().getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  return v === null || v === undefined ? '' : String(v);
 }
 
 function upsert(name, obj, key) {
@@ -340,3 +346,57 @@ function rewrite(name, list) {
 
 const today = () => Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyy-MM-dd');
 const addDays = (d, n) => Utilities.formatDate(new Date(new Date(d + 'T00:00:00Z').getTime() + n * 86400000), 'UTC', 'yyyy-MM-dd');
+
+
+/* ---------- выписка банка: лист import -> ops ---------- */
+
+// Меню в самой таблице. Выписку кладут на лист import (Файл, Импорт, «Заменить текущий лист»), в ops уходят только новые строки
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('Траты').addItem('Перенести выписку с листа import', 'importSheet').addToUi();
+}
+
+// Что делать с каждой строкой выписки. id строки = номер операции в банке, поэтому повтор той же выписки ничего не задвоит.
+// Та же дата, сумма, валюта и счёт, что у уже внесённой записи: скорее всего, это ручной ввод той же траты, не добавляем
+function importPlan(have, incoming) {
+  const num = (x) => Number(String(x).replace(/\s/g, '').replace(',', '.')).toFixed(2);
+  const key = (o) => [o.date, num(o.amount), o.cur, o.account].join('|');
+  const ids = {}, same = {};
+  have.forEach((o) => {
+    ids[o.id] = true;
+    if (!o.deleted) same[key(o)] = o.descr || o.category;
+  });
+  return incoming.map((o) => (ids[o.id] ? 'уже есть' : same[key(o)] ? 'похоже на внесённое вручную: ' + same[key(o)] : 'добавить'));
+}
+
+function importSheet() {
+  const src = book().getSheetByName('import');
+  if (!src || src.getLastRow() < 2) throw new Error('На листе import нет строк: Файл, Импорт, загрузить CSV');
+  const vals = src.getDataRange().getValues(), head = vals[0].map(String);
+  let col = head.indexOf('status');
+  if (col < 0) col = head.length;
+  const list = vals.slice(1).map((r) => head.reduce((a, h, i) => ((a[h] = plain(r[i])), a), {}));
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) throw new Error('Таблица занята, попробуйте через минуту');
+  try {
+    const status = importPlan(rows('ops'), list), add = [];
+    list.forEach((o, i) => {
+      if (status[i] !== 'добавить') return;
+      try {
+        const rec = clean(o, { name: '', owner: true });
+        add.push(SCHEMA.ops.map((c) => rec[c]));
+        status[i] = 'добавлено';
+      } catch (e) {
+        status[i] = 'ошибка: ' + e.message;
+      }
+    });
+    const sh = sheet('ops');
+    if (add.length) sh.getRange(sh.getLastRow() + 1, 1, add.length, SCHEMA.ops.length).setValues(add);
+    src.getRange(1, col + 1, status.length + 1, 1).setValues([['status']].concat(status.map((x) => [x])));
+    fillRates([...new Set(list.map((o) => o.date).filter(Boolean))]);
+    const n = (t) => status.filter((x) => x.indexOf(t) === 0).length;
+    SpreadsheetApp.getUi().alert('Добавлено: ' + n('добавлено') + '. Уже были: ' + n('уже есть') +
+      '. Похоже на ручной ввод: ' + n('похоже') + '. Ошибок: ' + n('ошибка') + '. Подробности в колонке status на листе import');
+  } finally {
+    lock.releaseLock();
+  }
+}
