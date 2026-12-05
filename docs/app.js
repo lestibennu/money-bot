@@ -228,7 +228,7 @@
         Темп это факт к сегодняшнему дню против плана на прошедшие дни. ${S.basis === 'u' ? 'По оплате' : 'По реализации'} за эти дни: ${fmt(rep.other)}&#8239;฿</div>
       </div>
       ${S.hidden.lines.length ? '<button class="btn wide" data-show="1">Показать скрытые статьи</button>' : ''}
-      <div class="hint">Нажмите на статью, чтобы увидеть, из чего она сложилась. Потери на обмене в план-факт не входят</div>`;
+      <div class="hint">Нажмите на статью, чтобы увидеть, из чего она сложилась. Потери на обмене в план-факт не входят</div>${themeHtml()}`;
   };
 
   function drill(rep, lid) {
@@ -319,6 +319,7 @@
     const b = e.target.closest('button, tr.tap');
     if (!b) return;
     const d = b.dataset;
+    if (d.setTheme) return setTheme(d.setTheme);
     if (d.tab) { S.tab = d.tab; S.open = null; return paint(); }
     if (d.pay !== undefined) { readForm(); S.draft.pay = +d.pay; return paint(); }
     if (d.cat) { readForm(); S.draft.cat = d.cat; return paint(); }
@@ -424,13 +425,56 @@
   document.addEventListener('input', (e) => { if (['amount', 'descr', 'date'].indexOf(e.target.id) >= 0) readForm(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'pass') tryPass(); });
 
+  /* ---------- тема, как в мини-аппе падела ---------- */
+
+  // Своя тема или как в Telegram. Выбор хранится на этом телефоне
+  const THEMES = [['auto', 'Telegram'], ['light', 'Светлая'], ['dark', 'Тёмная']];
+  let theme = (() => { try { return localStorage.getItem('money-theme') || 'auto'; } catch (e) { return 'auto'; } })();
+  const themeSeg = () => `<div class="seg theme-seg">${THEMES.map(([k, t]) => `<button class="${theme === k ? 'on' : ''}" data-set-theme="${k}">${t}</button>`).join('')}</div>`;
+  // В Telegram 6.10+ тема в меню «⋮», пункт «Настройки». Где его нет, старый Telegram или браузер, карточкой внизу отчёта
+  const nativeSettings = () => !!tg && tg.isVersionAtLeast('6.10');
+  const themeHtml = () => (nativeSettings() ? '' : `<div class="card"><h3>Тема</h3>${themeSeg()}</div>`);
+
+  function showTheme() {
+    let el = document.getElementById('theme-sheet');
+    if (!el) {
+      el = Object.assign(document.createElement('div'), { id: 'theme-sheet', className: 'sheet' });
+      el.style.zIndex = 11; // поверх экрана пароля
+      document.body.appendChild(el);
+    }
+    el.innerHTML = `<div><h3>Тема</h3>${themeSeg()}<button class="btn wide" id="theme-ok" style="margin-top:16px">Готово</button></div>`;
+    el.onclick = (e) => { if (e.target === el || e.target.id === 'theme-ok') el.remove(); };
+  }
+
+  function setTheme(k) {
+    theme = k;
+    try { localStorage.setItem('money-theme', k); } catch (e) { /* без хранилища выбор живёт до закрытия приложения */ }
+    paintTheme();
+    document.querySelectorAll('.theme-seg').forEach((x) => (x.outerHTML = themeSeg()));
+  }
+
+  // Шапку и фон Telegram красим под страницу, чтобы не было полосы другого цвета
+  function paintTheme() {
+    const sys = tg ? tg.colorScheme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.dataset.theme = (theme === 'auto' ? sys : theme === 'dark') ? 'dark' : 'light';
+    if (!tg) return;
+    const css = getComputedStyle(document.documentElement), v = (x) => css.getPropertyValue(x).trim();
+    if (tg.isVersionAtLeast('6.1')) tg.setBackgroundColor(v('--page'));
+    if (tg.isVersionAtLeast('6.9')) tg.setHeaderColor(v('--card'));
+  }
+
   /* ---------- запуск ---------- */
 
   async function start() {
+    paintTheme();
     if (tg) {
       tg.ready();
       tg.expand();
-      document.documentElement.dataset.theme = tg.colorScheme === 'dark' ? 'dark' : 'light';
+      tg.onEvent('themeChanged', paintTheme);
+      if (nativeSettings()) {
+        tg.SettingsButton.show();
+        tg.SettingsButton.onClick(showTheme);
+      }
     }
     const cached = load();
     if (cached) Object.assign(S, { ops: cached.ops || [], plan: cached.plan || [], rates: cached.rates || [], queue: cached.queue || [], me: cached.me || S.me, passHash: cached.passHash || '' });
