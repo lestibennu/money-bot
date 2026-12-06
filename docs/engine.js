@@ -1,6 +1,6 @@
 // Расчёты страницы: из записей таблицы делает строки трат и считает план-факт.
 // Те же правила, что были в Telegram-боте: оплата вперёд тратится в день занятия, оплата за период делится по дням,
-// обмен даёт только потерю против курса ЦБ. Проверки: test/engine.test.js
+// обмен даёт только потерю против курса ЦБ. Проверки: test/engine.test.js и test/pool.test.js
 (() => {
   'use strict';
   const NOPLAN = ['fees']; // потери на обмене: цена доступа к деньгам, в план-факт и итоги не идут
@@ -22,7 +22,8 @@
   function rateOn(rates, date) {
     let best = null;
     for (const r of rates) if (r.date <= date && (!best || r.date > best.date)) best = r;
-    const r = best || rates[rates.length - 1] || {};
+    // дата раньше первого известного курса: берём самый ранний, а не последний
+    const r = best || rates.reduce((m, x) => (!m || x.date < m.date ? x : m), null) || {};
     return { RUB: 1, USD: +r.USD || 0, THB: +r.THB || 0, EUR: +r.EUR || 0, MYR: +r.MYR || 0 };
   }
 
@@ -60,28 +61,32 @@
       rows.push(r);
       byId[o.id] = r;
     });
-    const used = {}, dates = {};
+    const used = {}, dates = {}, skip = {};
     live.forEach((o) => {
       if (o.kind !== 'use') return;
       const p = byId[o.parent];
       if (!p) return;
       if (p.basis === '') { p.basis = 'pay'; p.units = 1; p.wallet = p.wallet || p.reason; } // обычной оплате поставили день реализации
+      // у периода и «другого дня» сумма уже разложена, а сверх числа занятий делить нечего: такая отметка легла бы второй раз
+      if (!(p.wallet || p.op.mode === 'prepaid') || (used[p.id] || 0) >= p.units) { skip[o.id] = true; return; }
       used[p.id] = (used[p.id] || 0) + 1;
       (dates[p.id] = dates[p.id] || []).push(o.use_date || o.date);
       if (!o.use_to) rows.push(part(p, o.use_date || o.date, 1 / p.units, o.id, '🎟 ' + p.name, o.note || ''));
     });
     live.forEach((o) => {  // период и другая дата реализации: поровну на каждый день
       let p = null, share = 1, name = '';
-      if (o.kind === 'expense' && (o.mode === 'period' || (o.use_date && o.use_date !== o.date))) {
+      // у предоплаты use_date не читаем: она тратится только по отметкам, иначе сумма легла бы дважды
+      if (o.kind === 'expense' && o.mode !== 'prepaid' && !o.wallet && (o.mode === 'period' || (o.use_date && o.use_date !== o.date))) {
         p = byId[o.id];
         name = p && p.name + (o.mode === 'period' ? ' (период)' : '');
-      } else if (o.kind === 'use' && o.use_to && byId[o.parent]) {
+      } else if (o.kind === 'use' && o.use_to && byId[o.parent] && !skip[o.id]) {
         p = byId[o.parent];
         share = 1 / p.units;
         name = '🎟 ' + p.name;
       }
       if (!p) return;
-      const a = o.use_date || o.date, n = days(a, o.use_to || a);
+      // конец раньше начала: всю сумму на первый день, иначе она пропала бы из отчёта и навсегда осталась в пуле
+      const a = o.use_date || o.date, n = Math.max(1, days(a, o.use_to || a));
       for (let i = 0; i < n; i++) rows.push(part(p, addDays(a, i), share / n, o.id + ':' + i, name, o.note || ''));
     });
     const prepaid = rows.filter((r) => r.basis === 'pay' && r.wallet && !r.comp).map((r) => ({
@@ -111,6 +116,8 @@
   }
 
   const pct = (f, L) => (L ? Math.round((f / L) * 100) : null);
+  // План за отрезок: календарный месяц берёт месячную сумму, иначе месяц переводим в дни
+  const planIn = (month, a, b) => (monthOf(a)[0] === a && monthOf(a)[1] === b ? month : (month * 12 / 365.25) * days(a, b));
   const mark = (p) => (p === null ? '' : p > 100 ? '🔴' : p >= 80 ? '🟡' : '🟢');
 
   // Строки за отрезок дат. basis u: по реализации (потреблено), p: по оплате
@@ -126,16 +133,18 @@
     const hide = hidden || { lines: [], rows: [] };
     const all = inRange(data.rows, a, b, basis, plan);
     const rows = all.filter((r) => hide.lines.indexOf(of(r)) < 0 && hide.rows.indexOf(r.id) < 0);
-    const fact = {}, factTo = {};
+    const fact = {}, factTo = {}, fx = {};
     rows.forEach((r) => {
-      const l = of(r);
+      const l = of(r), f = (fx[l] = fx[l] || { thb: 0, rub: 0, usd: 0 });
+      f.thb += r.thb; f.rub += r.rub; f.usd += r.usd;
       fact[l] = (fact[l] || 0) + r.thb;
       if (r.date <= upto) factTo[l] = (factTo[l] || 0) + r.thb;
     });
     const lines = plan.filter((l) => NOPLAN.indexOf(l.id) < 0).map((l) => {
-      const month = +l.month_thb || 0, lim = isMonth ? month : (month * 12 / 365.25) * n;
+      const month = +l.month_thb || 0, lim = planIn(month, a, b);
       const per = k ? pct(factTo[l.id] || 0, (lim * k) / n) : null;
       return { id: l.id, name: l.name, fact: fact[l.id] || 0, factTo: factTo[l.id] || 0, plan: lim, month,
+        pc: pct(fact[l.id] || 0, lim), fx: fx[l.id] || { thb: 0, rub: 0, usd: 0 },
         per, perMark: mark(per), mon: pct(fact[l.id] || 0, month), monMark: mark(pct(fact[l.id] || 0, month)),
         hidden: hide.lines.indexOf(l.id) >= 0 };
     }).filter((l) => l.fact || l.plan || l.hidden);
@@ -143,10 +152,39 @@
     const F = vis.reduce((s, l) => s + l.fact, 0), Ft = vis.reduce((s, l) => s + l.factTo, 0);
     const L = vis.reduce((s, l) => s + l.plan, 0), M = vis.reduce((s, l) => s + l.month, 0);
     const perT = k ? pct(Ft, (L * k) / n) : null;
-    return { a, b, n, k, upto, isMonth, lines, rows,
-      total: { fact: F, plan: L, month: M, per: perT, perMark: mark(perT), mon: pct(F, M), monMark: mark(pct(F, M)) },
-      sum: { rub: rows.reduce((s, r) => s + r.rub, 0), thb: F, usd: rows.reduce((s, r) => s + r.usd, 0) },
+    // итог = сумма видимых строк плана во всех трёх валютах, иначе при смене валюты «Итого» охватывал бы разные траты
+    const sum = { rub: vis.reduce((s, l) => s + l.fx.rub, 0), thb: F, usd: vis.reduce((s, l) => s + l.fx.usd, 0) };
+    return { a, b, n, k, upto, isMonth, lines, rows, sum,
+      total: { fact: F, plan: L, month: M, pc: pct(F, L), fx: sum, per: perT, perMark: mark(perT), mon: pct(F, M), monMark: mark(pct(F, M)) },
       other: inRange(data.rows, a, b, basis === 'u' ? 'p' : 'u', plan).reduce((s, r) => s + r.thb, 0) };
+  }
+
+  // Оплачено, но ещё не использовано на дату T: оплата вперёд минус её доли, реализованные к T.
+  // Доли (basis use) указывают на оплату через op. Остаток меньше нуля бывает, когда пользовались раньше, чем заплатили: берём 0
+  function pool(data, T) {
+    const left = {};
+    data.rows.forEach((r) => {
+      if (r.basis === 'pay' && !r.comp && r.date <= T) left[r.op.id] = { r, thb: r.thb, rub: r.rub, usd: r.usd };
+    });
+    data.rows.forEach((r) => {
+      const x = r.basis === 'use' && r.date <= T && left[r.op.id];
+      if (x) { x.thb -= r.thb; x.rub -= r.rub; x.usd -= r.usd; }
+    });
+    const pre = {};
+    data.prepaid.forEach((p) => (pre[p.id] = p));
+    return Object.keys(left).map((id) => {
+      const { r, thb, rub, usd } = left[id], o = r.op, p = pre[id];
+      const out = { id, op: o, name: r.name, reason: r.reason, thb: Math.max(0, thb), rub: Math.max(0, rub), usd: Math.max(0, usd) };
+      if (p) {
+        const done = p.dates.filter((d) => d <= T).length, next = p.dates.find((d) => d > T) || '';
+        return Object.assign(out, { type: p.units > 1 || p.dates.length ? 'sub' : 'unknown', units: p.units, left: p.units - done, when: next });
+      }
+      if (o.mode === 'period') {
+        const from = addDays(T, 1) > o.use_date ? addDays(T, 1) : o.use_date;
+        return Object.assign(out, { type: 'period', when: from, to: o.use_to });
+      }
+      return Object.assign(out, { type: 'day', when: o.use_date || '' });
+    }).filter((x) => x.thb >= 1);
   }
 
   // Еда делится на магазин, доставку Grab и рестораны
@@ -211,6 +249,6 @@
     return out;
   }
 
-  window.Engine = { build, report, inRange, lineOf, rateOn, money, balances, subOf, foodSub, taxiSplit,
+  window.Engine = { build, report, inRange, lineOf, rateOn, money, balances, subOf, foodSub, taxiSplit, pool, planIn,
     monthOf, weekStart, addDays, days, iso, pct, mark, NOPLAN, NEAR };
 })();
