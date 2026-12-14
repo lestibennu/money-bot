@@ -10,7 +10,8 @@
   const monthStart = (k) => { const x = new Date(today + 'T00:00:00Z'); x.setUTCDate(1); x.setUTCMonth(x.getUTCMonth() + k); return x.toISOString().slice(0, 10); };
   const plus = (s, n) => { const x = new Date(s + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
   let seq = 0;
-  const op = (o) => Object.assign({ id: 'm' + ++seq, kind: 'expense', cur: 'THB', account: 'наличные ฿', mode: 'now', use_date: '', use_to: '',
+  // id как у настоящих записей бота и выписки («bot:12», «visa7254:…»): на «m12» склейка по «:номер» не ловилась
+  const op = (o) => Object.assign({ id: 'bot:' + ++seq, kind: 'expense', cur: 'THB', account: 'наличные ฿', mode: 'now', use_date: '', use_to: '',
     units: 1, wallet: '', parent: '', note: '', author: 'Костя', source: 'mock', comp: '', deleted: '' }, o);
   const ops = [];
 

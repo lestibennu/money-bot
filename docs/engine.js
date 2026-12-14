@@ -87,7 +87,8 @@
       if (!p) return;
       // конец раньше начала: всю сумму на первый день, иначе она пропала бы из отчёта и навсегда осталась в пуле
       const a = o.use_date || o.date, n = Math.max(1, days(a, o.use_to || a));
-      for (let i = 0; i < n; i++) rows.push(part(p, addDays(a, i), share / n, o.id + ':' + i, name, o.note || ''));
+      // доля дня через «#»: в id записей из выписки и бота уже есть «:номер», по нему все записи склеились бы в одну
+      for (let i = 0; i < n; i++) rows.push(part(p, addDays(a, i), share / n, o.id + '#' + i, name, o.note || ''));
     });
     const prepaid = rows.filter((r) => r.basis === 'pay' && r.wallet && !r.comp).map((r) => ({
       id: r.id, name: r.name, wallet: r.wallet, date: r.date, qty: r.qty, cur: r.cur, thb: r.thb,
@@ -249,6 +250,8 @@
     return out;
   }
 
-  window.Engine = { build, report, inRange, lineOf, rateOn, money, balances, subOf, foodSub, taxiSplit, pool, planIn,
+  const baseId = (id) => String(id).replace(/#\d+$/, ''); // доля дня -> id самой оплаты
+
+  window.Engine = { baseId, build, report, inRange, lineOf, rateOn, money, balances, subOf, foodSub, taxiSplit, pool, planIn,
     monthOf, weekStart, addDays, days, iso, pct, mark, NOPLAN, NEAR };
 })();

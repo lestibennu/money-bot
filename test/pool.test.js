@@ -85,7 +85,8 @@ test('mock подобран, как в проекте: неделя еды ~115%
   const st = await window.MockApi('state', { pass: '1234' });
   const data = E.build(st.ops, st.rates);
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  const ws = E.weekStart(today, 1), week = E.report(data, ws, E.addDays(ws, 6), 'u', st.plan, today);
+  // прошлая неделя, а не текущая: еда в mock идёт по сегодня, и в понедельник текущая неделя была бы почти пустой
+  const ws = E.addDays(E.weekStart(today, 1), -7), week = E.report(data, ws, E.addDays(ws, 6), 'u', st.plan, today);
   const food = week.lines.find((l) => l.id === 'food');
   assert.ok(food.pc >= 110 && food.pc <= 120, 'еда за неделю ' + food.pc);
   const y = E.addDays(today, -1), taxi = E.report(data, y, y, 'u', st.plan, today).lines.find((l) => l.id === 'taxi');
@@ -137,4 +138,16 @@ test('mock: по реализации не больше оплаты, остат
   Object.keys(by).forEach((id) => assert.ok(by[id].u <= by[id].p + 0.01, id + ': ' + by[id].u + ' > ' + by[id].p));
   const left = Object.values(by).reduce((s, x) => s + x.p - x.u, 0);
   near(E.pool(data, '2100-01-01').reduce((s, x) => s + x.thb, 0), left, 'Σ оплат − Σ реализаций');
+});
+
+test('доли периода склеиваются по своей оплате, даже если в id записи есть «:номер»', () => {
+  // id как у записей из выписки: раньше «:номер» срезался, и все подписки с карты сливались в одну строку
+  const a = op({ id: 'visa7254:101', date: '2026-12-01', amount: 300, mode: 'period', use_date: '2026-12-01', use_to: '2026-12-30' });
+  const b = op({ id: 'visa7254:102', date: '2026-12-05', amount: 900, mode: 'now' });
+  const parts = E.build([a, b], RATES).rows.filter((r) => r.basis !== 'pay');
+  const by = {};
+  parts.forEach((r) => (by[E.baseId(r.id)] = (by[E.baseId(r.id)] || 0) + r.thb));
+  assert.deepStrictEqual(Object.keys(by).sort(), ['visa7254:101', 'visa7254:102']);
+  near(by['visa7254:101'], 300, 'период');
+  near(by['visa7254:102'], 900, 'обычная трата');
 });

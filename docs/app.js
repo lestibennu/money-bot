@@ -25,7 +25,7 @@
   const SORT_NAME = { pc: 'проценту', fact: 'сумме', amt: 'сумме', name: 'названию', date: 'дате', when: 'дате' };
 
   const S = { me: { owner: false, name: '' }, ops: [], plan: [], rates: [], code: '',
-    tab: 'add', draft: null, range: null, preset: 'month', basis: 'u', open: null, sub: null, hidden: { lines: [], rows: [] },
+    tab: 'add', draft: null, range: null, preset: 'month', basis: 'u', open: null, sub: null,
     edit: null, ed: null, queue: [], sort: JSON.parse(JSON.stringify(DEF_SORT)), more: { list: 60, drill: 60 },
     cur: (() => { try { return localStorage.getItem('money-cur') || 'thb'; } catch (e) { return 'thb'; } })(),
     pass: '', passHash: '', locked: true, bad: '', trying: false };
@@ -180,9 +180,9 @@
       <div class="form">
         <h2 style="margin-bottom:4px">Траты</h2>
         <div class="hint">Введите пароль, чтобы открыть</div>
-        <input id="pass" type="password" autocomplete="off" placeholder="••••••" style="margin-top:16px" aria-label="Пароль">
+        <input id="pass" type="password" autocomplete="off" placeholder="••••••" style="margin-top:16px" aria-label="Пароль" value="${esc(S.pass)}">
         <div class="err">${esc(S.bad)}</div>
-        <button class="btn main wide" id="pass-go" style="margin-top:4px">Войти</button>
+        <button class="btn main wide" id="pass-go" style="margin-top:4px"${S.trying ? ' disabled' : ''}>${S.trying ? 'Проверяю пароль…' : 'Войти'}</button>
       </div></div>`;
     const el = document.getElementById('pass');
     if (el) el.focus();
@@ -369,9 +369,9 @@
   VIEW.report = (data) => {
     if (S.sub === 'pool') return poolView(data);
     if (S.sub === 'plan') return planView();
-    const [a, b] = range(), rep = E.report(data, a, b, S.basis, S.plan, todayISO(), S.hidden), T = endT(b);
+    const [a, b] = range(), rep = E.report(data, a, b, S.basis, S.plan, todayISO()), T = endT(b);
     if (S.open) return drill(rep, S.open);
-    const lines = sortRows(rep.lines.filter((l) => !l.hidden), 'report', (l, k) => (k === 'name' ? l.name : k === 'fact' ? l.fx[S.cur] : l.pc));
+    const lines = sortRows(rep.lines, 'report', (l, k) => (k === 'name' ? l.name : k === 'fact' ? l.fx[S.cur] : l.pc));
     const pool = E.pool(data, T), poolSum = pool.reduce((s, x) => ({ thb: s.thb + x.thb, rub: s.rub + x.rub, usd: s.usd + x.usd }), { thb: 0, rub: 0, usd: 0 });
     const presets = [['month', 'Месяц'], ['week', 'Неделя'], ['day', 'День'], ['custom', 'Свой']];
     const status = a > todayISO() ? 'период ещё не начался' : rep.k < rep.n ? 'прошло ' + rep.k + ' из ' + daysGen(rep.n) : daysWord(rep.n);
@@ -401,8 +401,6 @@
         <tbody><tr class="tot"><td>Итого<div class="hint">план ${amt(fromThb(rep.total.plan, T))}</div></td><td>${amt(rep.total.fx)}</td><td>${pcText(rep.total.pc)}</td></tr>
           <tr class="barrow"><td colspan="3">${bar(rep.total.pc)}</td></tr></tbody>
         </table>
-        ${rep.lines.filter((l) => l.hidden).map((l) => `<div class="row hidden-line"><span class="grow mut">${esc(l.name)} скрыта</span>
-          <button class="link" data-unhide="${esc(l.id)}">Вернуть</button></div>`).join('')}
       </div>
       ${pool.length ? `<button class="card linkrow" data-sub="pool"><span class="grow">Оплачено, ещё не использовано<div class="hint">на ${dm(T)}, нажмите, чтобы увидеть, что это</div></span>
         <b>${amt(poolSum)}</b><span class="chev">›</span></button>` : ''}
@@ -414,7 +412,7 @@
   function glue(rows) {
     const by = {};
     rows.forEach((r) => {
-      const k = String(r.id).replace(/:\d+$/, ''), g = by[k];
+      const k = E.baseId(r.id), g = by[k];
       if (!g) by[k] = { key: k, op: r.op, name: String(r.name || '').replace(/^🎟\s*/u, '').replace(/ \(период\)$/, ''), use: r.basis === 'use',
         date: r.date, to: r.date, n: 1, thb: r.thb, rub: r.rub, usd: r.usd };
       else { g.n++; g.date = r.date < g.date ? r.date : g.date; g.to = r.date > g.to ? r.date : g.to; g.thb += r.thb; g.rub += r.rub; g.usd += r.usd; }
@@ -438,6 +436,16 @@
     return out;
   }
 
+  // Под строкой разбора: часть оплаты в этом отчёте и вся оплата, чтобы 261 ₽ из 449 ₽ не выглядели ошибкой
+  function partOf(g) {
+    const o = g.op || {}, whole = o.amount === '' || o.kind !== 'expense' ? '' : 'вся оплата ' + amt(fxOp(o));
+    const hint = (parts) => (parts.filter(Boolean).length ? `<div class="hint">${parts.filter(Boolean).join(', ')}</div>` : '');
+    if (!g.use) return '';
+    if (o.mode === 'prepaid' || o.wallet) return hint(['занятие' + (+o.units > 1 ? ' из ' + o.units : ''), whole]);
+    const all = o.mode === 'period' ? E.days(o.use_date || o.date, o.use_to || o.use_date || o.date) : 1;
+    return hint([g.n > 1 && dm(g.date) + ' – ' + dm(g.to), g.n < all && daysWord(g.n) + ' из ' + all, g.n < all && whole]);
+  }
+
   function drill(rep, lid) {
     const line = rep.lines.find((l) => l.id === lid) || { name: lid, fact: 0, plan: 0, pc: null, fx: { thb: 0, rub: 0, usd: 0 } };
     const of = E.lineOf(S.plan), T = endT(rep.b);
@@ -450,12 +458,12 @@
     const clean = (s) => String(s || '').replace(/^[\u{1F300}-\u{1FAFF}☀-➿]\s*/u, '');
     const running = rep.k > 0 && rep.k < rep.n && line.plan;
     const row = (g, inDay) => `<tr class="tap${inDay ? ' in' : ''}" data-op="${esc(g.op && g.op.id)}">${byDate ? '' : `<td class="mut l">${dm(g.date)}</td>`}
-      <td class="l">${esc(clean(g.name))}${g.n > 1 ? `<div class="hint">${dm(g.date)} – ${dm(g.to)}, ${daysWord(g.n)}</div>` : g.use && g.op.mode === 'prepaid' ? '<div class="hint">занятие</div>' : ''}</td>
+      <td class="l">${esc(clean(g.name))}${partOf(g)}</td>
       <td>${amt(g)}</td></tr>`;
     return `<div class="row head"><button class="btn quiet back" data-back="1">‹ К отчёту</button><span class="grow"></span>${curSeg()}</div>
       <div class="card">
         <h2 style="margin:0">${esc(line.name)}</h2>
-        <div class="hint">${esc(label(rep.a, rep.b))}, ${S.basis === 'u' ? 'по реализации' : 'по оплате'}</div>
+        <div class="hint">${esc(label(rep.a, rep.b))}, ${S.basis === 'u' ? 'по реализации: у оплаты за период здесь только её дни в этом отчёте, вся сумма под строкой' : 'по оплате'}</div>
         <div class="big">${amt(line.fx)}</div>
         <div class="hint">${line.plan ? 'из ' + amt(fromThb(line.plan, T)) + ' плана, ' + num(line.pc) + '%' : 'плана нет'}</div>
         ${bar(line.pc)}
@@ -469,7 +477,7 @@
         ${list.length > shown.length ? `<button class="btn wide" style="margin-top:12px" data-more="drill">Показать ещё ${Math.min(60, list.length - shown.length)} из ${list.length - shown.length}</button>` : ''}
         ${byDate ? '' : '<div class="hint" style="margin-top:8px">Нажмите «Дата», чтобы вернуть деление по дням</div>'}
       </div>
-      <button class="btn wide" data-hide="${esc(lid)}">Убрать статью из отчёта</button>`;
+`;
   }
 
   function poolView(data) {
@@ -790,8 +798,6 @@
     if (d.line) { S.open = d.line; S.more.drill = 60; scrollTo(0, 0); return paint(); }
     if (d.sub) { S.sub = d.sub; S.open = null; scrollTo(0, 0); return paint(); }
     if (d.back) { S.open = null; S.sub = null; return paint(); }
-    if (d.hide) { S.hidden.lines = S.hidden.lines.concat([d.hide]); S.open = null; return paint(); }
-    if (d.unhide) { S.hidden.lines = S.hidden.lines.filter((x) => x !== d.unhide); return paint(); }
     if (b.id === 'plan-save') return savePlan();
     if (d.acc) { S.balAcc = d.acc; return paint(); }
     if (b.id === 'b-close') { S.balAcc = null; return paint(); }
@@ -898,6 +904,21 @@
     S.trying = true;
     try {
       const h = await hash(pass);
+      // Пароль совпал с тем, что сервер уже принял: открываем то, что и так лежит в телефоне (как без сети), а свежие
+      // данные сервер отдаст только после своей проверки. Безопасность та же, ожидание 5 секунд пропадает
+      if (S.passHash && S.passHash === h && S.ops.length) {
+        S.locked = false;
+        paint();
+        boot(true).catch((e) => {
+          if (e.offline) return toast('Нет связи, работаем по памяти телефона');
+          if (!/NEED_PASS/.test(e.message)) return toast(e.message, true);
+          Object.assign(S, { locked: true, pass: '', passHash: '', ops: [], bad: 'Пароль сменился, введите новый' }); // очередь не трогаем: уйдёт после входа
+          save();
+          paint();
+        });
+        return;
+      }
+      paint(); // «Проверяю пароль…» на кнопке, чтобы ожидание не выглядело зависанием
       try {
         await boot();
         S.passHash = h;
@@ -910,6 +931,7 @@
         }
         S.pass = '';
         S.bad = /NEED_PASS/.test(e.message) ? 'Неверный пароль' : e.message;
+        S.trying = false; // иначе кнопка так и осталась бы «Проверяю пароль…»
         paint();
       }
     } finally {
@@ -936,14 +958,15 @@
   }
 
   // Берёт данные с сервера. Пароль не подошёл: ошибка NEED_PASS, экран остаётся запертым
-  async function boot() {
+  async function boot(quiet) {
     const st = await api('state');
     const mine = {};
     S.queue.forEach((o) => (mine[o.id] = o)); // то, что ещё не ушло, важнее серверного
     S.ops = st.ops.map((o) => mine[o.id] || o).concat(S.queue.filter((o) => !st.ops.some((x) => x.id === o.id)));
     Object.assign(S, { plan: st.plan, rates: st.rates, me: st.me, code: st.code, locked: false, bad: '' }); // сюда доходим только если сервер принял пароль
     save();
-    paint();
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '');
+    if (!quiet || !typing) paint(); // идёт ввод: свежие данные покажет следующая перерисовка, клавиатура не закроется
     flush();
   }
   start();
