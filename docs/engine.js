@@ -224,34 +224,102 @@
     return lid === 'taxi' ? taxiSplit(rows) : { sub: {}, rough: 0 };
   }
 
-  // Остаток счёта: последняя сверка владельца плюс всё, что записано после неё. Бюджет общий: траты обоих вычитаются
-  function balances(ops, rates, owner) {
+  // Порядок записей во времени: сначала дата, в один день время внесения. По id нельзя: у сверки, внесённой задним числом,
+  // id новый, и все траты между её датой и сегодняшним днём выпали бы из остатка
+  const byTime = (x, y) => (x.date !== y.date ? (x.date < y.date ? -1 : 1) : String(x.created || '') < String(y.created || '') ? -1 : String(x.created || '') > String(y.created || '') ? 1 : 0);
+  const after = (o, s) => byTime(o, s) > 0;
+
+  // Движения по каждому счёту и сверки владельца по порядку. Бюджет общий: траты обоих вычитаются
+  function ledger(ops, rates, owner) {
     const live = ops.filter((o) => !o.deleted && (o.author === owner || o.kind === 'expense'));
     const out = {};
-    const accounts = [...new Set(live.map((o) => o.account).filter(Boolean))];
-    accounts.forEach((acc) => {
-      const snaps = live.filter((o) => o.kind === 'balance' && o.account === acc && o.author === owner);
+    [...new Set(live.map((o) => o.account).concat(live.map((o) => o.account2)).filter(Boolean))].forEach((acc) => {
+      const snaps = live.filter((o) => o.kind === 'balance' && o.account === acc && o.author === owner).sort(byTime);
       if (!snaps.length) return;
-      const s = snaps[snaps.length - 1], moves = [];
-      const cur = s.cur;
+      const cur = snaps[snaps.length - 1].cur;
       const conv = (x, from, date) => {
         if (from === cur) return x;
         const R = rateOn(rates, date);
         return R[cur] ? (x * (R[from] || 0)) / R[cur] : 0;
       };
+      const moves = [];
       live.forEach((o) => {
-        if (o.id <= s.id || o.date < s.date) return;
-        if (o.account === acc && (o.kind === 'expense' || o.kind === 'exchange')) moves.push([o, -conv(+o.amount, o.cur, o.date)]);
-        if (o.account === acc && o.kind === 'topup') moves.push([o, conv(+o.amount, o.cur, o.date)]);
-        if (o.kind === 'exchange' && o.account2 === acc) moves.push([o, conv(+o.amount2, o.cur2, o.date)]);
+        if (o.account === acc && o.kind === 'expense') moves.push({ o, x: -conv(+o.amount, o.cur, o.date), t: 'spent' });
+        if (o.account === acc && o.kind === 'exchange') moves.push({ o, x: -conv(+o.amount, o.cur, o.date), t: 'exOut' });
+        if (o.account === acc && o.kind === 'topup') moves.push({ o, x: conv(+o.amount, o.cur, o.date), t: 'income' });
+        if (o.kind === 'exchange' && o.account2 === acc) moves.push({ o, x: conv(+o.amount2, o.cur2, o.date), t: 'exIn' });
       });
-      out[acc] = { cur, snap: s, moves, total: +s.amount + moves.reduce((x, m) => x + m[1], 0) };
+      moves.sort((m, n) => byTime(m.o, n.o));
+      out[acc] = { cur, snaps, moves, amt: (sn) => conv(+sn.amount, sn.cur, sn.date) };
+    });
+    return out;
+  }
+
+  // Остаток счёта сейчас: последняя по времени сверка плюс всё, что записано после неё
+  function balances(ops, rates, owner) {
+    const L = ledger(ops, rates, owner), out = {};
+    Object.keys(L).forEach((acc) => {
+      const { cur, snaps, moves, amt } = L[acc], s = snaps[snaps.length - 1];
+      const mv = moves.filter((m) => after(m.o, s)).map((m) => [m.o, m.x]);
+      out[acc] = { cur, snap: s, moves: mv, total: amt(s) + mv.reduce((x, m) => x + m[1], 0) };
+    });
+    return out;
+  }
+
+  // История сверок: что было по прошлой сверке, сколько ушло и пришло между ними, сколько должно было остаться и сколько
+  // оказалось. Расхождение: деньги, которые ушли или пришли, но не записаны
+  function checks(ops, rates, owner) {
+    const L = ledger(ops, rates, owner), out = [];
+    Object.keys(L).forEach((acc) => {
+      const { cur, snaps, moves, amt } = L[acc];
+      snaps.forEach((s, i) => {
+        const prev = snaps[i - 1] || null, f = { spent: 0, income: 0, exIn: 0, exOut: 0 };
+        if (prev) moves.forEach((m) => { if (after(m.o, prev) && !after(m.o, s)) f[m.t] += m.x; });
+        const expected = prev ? amt(prev) + f.spent + f.income + f.exIn + f.exOut : null;
+        out.push({ acc, cur, snap: s, prev, flows: f, expected, actual: amt(s), diff: prev ? amt(s) - expected : null });
+      });
+    });
+    return out.sort((x, y) => byTime(x.snap, y.snap));
+  }
+
+  // Остаток каждого счёта на конец каждого дня отрезка. Счёт без сверки до этого дня ещё не известен: null
+  function balanceSeries(ops, rates, owner, a, b) {
+    const L = ledger(ops, rates, owner), out = {};
+    Object.keys(L).forEach((acc) => {
+      const { cur, snaps, moves, amt } = L[acc], pts = [];
+      for (let d = a; d <= b; d = addDays(d, 1)) {
+        let s = null;
+        for (const x of snaps) if (x.date <= d) s = x; // сверки по порядку: последняя не позже дня
+        if (!s) { pts.push(null); continue; }
+        let v = amt(s);
+        moves.forEach((m) => { if (after(m.o, s) && m.o.date <= d) v += m.x; });
+        pts.push(v);
+      }
+      out[acc] = { cur, pts };
+    });
+    return out;
+  }
+
+  // Динамика: суммы по строкам плана за каждый день, неделю (с понедельника) или месяц отрезка. Те же строки и правила,
+  // что в план-факте: свернув все корзины, получим факт отчёта за этот отрезок
+  function series(data, a, b, step, basis, plan) {
+    const of = lineOf(plan), out = [], at = {};
+    for (let s = a; s <= b;) {
+      let e = step === 'day' ? s : step === 'week' ? addDays(weekStart(s, 1), 6) : monthOf(s)[1];
+      if (e > b) e = b;
+      for (let d = s; d <= e; d = addDays(d, 1)) at[d] = out.length;
+      out.push({ a: s, b: e, by: {}, total: { thb: 0, rub: 0, usd: 0 } });
+      s = addDays(e, 1);
+    }
+    inRange(data.rows, a, b, basis, plan).forEach((r) => {
+      const k = out[at[r.date]], l = of(r), f = (k.by[l] = k.by[l] || { thb: 0, rub: 0, usd: 0 });
+      ['thb', 'rub', 'usd'].forEach((c) => { f[c] += r[c]; k.total[c] += r[c]; });
     });
     return out;
   }
 
   const baseId = (id) => String(id).replace(/#\d+$/, ''); // доля дня -> id самой оплаты
 
-  window.Engine = { baseId, build, report, inRange, lineOf, rateOn, money, balances, subOf, foodSub, taxiSplit, pool, planIn,
+  window.Engine = { baseId, build, report, inRange, lineOf, rateOn, money, balances, checks, balanceSeries, series, byTime, subOf, foodSub, taxiSplit, pool, planIn,
     monthOf, weekStart, addDays, days, iso, pct, mark, NOPLAN, NEAR };
 })();

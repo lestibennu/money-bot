@@ -22,10 +22,12 @@
   const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
   const TABS = [['add', 'Трата'], ['income', 'Доход'], ['report', 'Отчёт'], ['list', 'Записи'], ['balance', 'Баланс']];
   const DEF_SORT = { report: { k: 'pc', dir: -1 }, drill: { k: 'date', dir: -1 }, list: { k: 'date', dir: -1 }, pool: { k: 'when', dir: 1 } };
-  const SORT_NAME = { pc: 'проценту', fact: 'сумме', amt: 'сумме', name: 'названию', date: 'дате', when: 'дате' };
+  const SORT_NAME = { pc: 'проценту', fact: 'сумме', amt: 'сумме', name: 'названию', date: 'дате', when: 'дате', cat: 'статье', acc: 'счёту', who: 'автору' };
 
   const S = { me: { owner: false, name: '' }, ops: [], plan: [], rates: [], code: '',
-    tab: 'add', draft: null, range: null, preset: 'month', basis: 'u', open: null, sub: null,
+    tab: 'add', draft: null, range: null, preset: 'month', basis: 'u', open: null, sub: null, addMode: 'exp', rview: 'pf',
+    lk: 'expense', lf: { cat: '', acc: '', who: '', from: '', to: '' }, dyn: { preset: '3m', from: '', to: '', step: 'week', lines: [], sel: null },
+    bacc: '', bsel: null, bdate: '',
     edit: null, ed: null, queue: [], sort: JSON.parse(JSON.stringify(DEF_SORT)), more: { list: 60, drill: 60 },
     cur: (() => { try { return localStorage.getItem('money-cur') || 'thb'; } catch (e) { return 'thb'; } })(),
     pass: '', passHash: '', locked: true, bad: '', trying: false };
@@ -56,7 +58,7 @@
 
   /* ---------- сортировка таблиц, как в паделе: первое нажатие по убыванию, второе переворачивает ---------- */
 
-  const FIRST_UP = ['name', 'when']; // названия и ближайшие даты естественнее сверху вниз
+  const FIRST_UP = ['name', 'when', 'cat', 'acc', 'who']; // названия и ближайшие даты естественнее сверху вниз
   function sortHead(scope, k, title, left) {
     const cur = S.sort[scope], on = cur.k === k;
     return `<th class="${on ? 'on' : ''}${left ? ' l' : ''}"><button class="h" data-sort="${scope}|${k}">${title}${on ? `<i class="ar ${cur.dir < 0 ? 'dn' : 'up'}"></i>` : ''}</button></th>`;
@@ -89,6 +91,9 @@
       'Как уменьшить: нажмите на строку и поставьте дату или отметьте занятие',
     when: 'В день оплаты: трата целиком в тот же день\nДругой день: оплатили сейчас, пользуемся в другой день, например бронь корта на субботу\n' +
       'Период: сумма делится поровну на каждый день, например аренда на месяц или линзы на 2 месяца\nАбонемент: оплатили несколько занятий, каждое отмеченное занятие забирает свою долю',
+    checks: 'Остаток: от каждой сверки приложение прибавляет доходы и обмены и вычитает траты обоих\n' +
+      'Расхождение: разница между тем, что должно было остаться по записям, и тем, что оказалось на счёте. Минус: деньги ушли, но трата не записана\n' +
+      'Поправить: нажмите на сверку в таблице, можно сменить сумму и дату, в том числе прошлую',
     plan: 'План: сумма в батах на месяц\nНеделя и день: считаются из месяца, месяц × 12 / 365 × число дней\nИзменили план: прошлые месяцы в отчёте тоже пересчитаются, сервер хранит одну сумму на статью',
   };
   const info = (k) => `<button class="i" data-info="${k}" aria-label="Пояснение">i</button>`;
@@ -210,6 +215,7 @@
 
   /* ---------- когда пользуемся: один блок на форму и на правку ---------- */
 
+  const UNITS = [4, 5, 8, 10, 12, 20];
   const WHEN = [['now', 'В день оплаты'], ['day', 'Другой день'], ['period', 'Период'], ['sub', 'Абонемент']];
   const SPANS = [['w', 'Неделя'], ['1', 'Месяц'], ['2', '2 месяца'], ['3', '3 месяца'], ['6', 'Полгода'], ['12', 'Год']];
   const CAT_WHEN = { 'жильё': 'period', 'подписка': 'period', 'связь': 'period', 'хобби': 'day', 'спорт': 'day' };
@@ -241,7 +247,8 @@
         <div class="hint" style="margin-top:8px">${n ? daysWord(n) + (a > 0 ? ', по ' + money(o.cur, a / n) + ' в день' : '') : 'Выберите начало и конец'}</div>`;
     } else if (w.mode === 'sub') {
       const u = +w.units || 0, a = +o.amount || 0;
-      more = `<label>Сколько занятий</label><div class="pick">${[4, 5, 8, 10, 12, 20].map((n) => `<button class="btn ${on(u === n)}" data-wunits="${sc}|${n}">${n}</button>`).join('')}</div>
+      more = `<label>Сколько занятий</label><div class="pick">${UNITS.map((n) => `<button class="btn ${on(u === n)}" data-wunits="${sc}|${n}">${n}</button>`).join('')}</div>
+        <input id="${sc}-wunits" inputmode="numeric" style="margin-top:6px" placeholder="Другое число" aria-label="Своё число занятий" value="${u && UNITS.indexOf(u) < 0 ? u : ''}">
         <label>К чему абонемент</label><input id="${sc}-wallet" value="${esc(w.wallet || '')}" placeholder="вокал">
         <div class="hint" style="margin-top:8px">${u > 1 && a > 0 ? 'По ' + money(o.cur, a / u) + ' за занятие. ' : ''}Занятия отмечаются потом: нажмите на запись</div>`;
     }
@@ -299,7 +306,7 @@
 
   function form(d) {
     const quick = [[0, 'Сегодня'], [-1, 'Вчера'], [-2, 'Позавчера']], exp = d.kind === 'expense';
-    return `<h2>${exp ? 'Новая трата' : 'Новый доход'}</h2>
+    return `${exp ? addSeg() : '<h2>Новый доход</h2>'}
       <div class="card">
         <input class="sum" id="amount" inputmode="decimal" placeholder="0" value="${esc(d.amount)}" aria-label="Сумма">
         <label>${exp ? 'Чем платили' : 'Куда пришли'}</label>
@@ -329,7 +336,49 @@
       <td>${amt(fxOp(o))}${orig(o)}</td></tr>`).join('')}</table></div>`;
   }
 
-  VIEW.add = () => form((S.draft = S.draft && S.draft.kind === 'expense' ? S.draft : draft('expense')));
+  const addSeg = () => `<div class="seg" style="margin-bottom:12px">${[['exp', 'Трата'], ['sess', 'Занятие']].map(([k, t]) =>
+    `<button data-addmode="${k}" class="${S.addMode === k ? 'on' : ''}">${t}</button>`).join('')}</div>`;
+  VIEW.add = (data) => (S.addMode === 'sess' ? sessView(data)
+    : form((S.draft = S.draft && S.draft.kind === 'expense' ? S.draft : draft('expense'))));
+
+  // Занятия абонементов: список действующих, у каждого день и «Отметить». Искать первую оплату в записях не нужно
+  function sessView(data) {
+    const today = todayISO();
+    const subs = data.prepaid.filter((p) => p.units > 1).map((p) => Object.assign({ o: S.ops.find((x) => x.id === p.id) }, p)).filter((p) => p.o);
+    const last = (p) => p.dates[p.dates.length - 1] || '';
+    const active = subs.filter((p) => p.left > 0).sort((x, y) => (last(x) < last(y) ? 1 : -1)), done = subs.filter((p) => p.left <= 0);
+    const card = (p) => {
+      const per = fxOp(p.o), one = { thb: per.thb / p.units, rub: per.rub / p.units, usd: per.usd / p.units };
+      return `<div class="card">
+        <div class="row"><div class="grow"><b>${esc(p.name.replace(/^🎟\s*/u, ''))}</b>
+          <div class="hint">осталось ${p.left} из ${p.units}, занятие ${amt(one)}${last(p) ? ', последнее ' + dm(last(p)) : ''}</div></div>
+          <button class="link" data-op="${esc(p.id)}">Все отметки</button></div>
+        <div class="grid2" style="margin-top:8px"><input type="date" data-sdate="${esc(p.id)}" value="${today}" max="${today}" aria-label="День занятия">
+          <button class="btn main" data-smark="${esc(p.id)}">Отметить</button></div></div>`;
+    };
+    return `<div class="row head"><div class="grow">${addSeg().replace('margin-bottom:12px', 'margin:0')}</div>${curSeg()}</div>
+      ${active.length ? active.map(card).join('') : `<div class="card"><h3>Действующих абонементов нет</h3>
+        <div class="hint" style="margin-bottom:12px">Заведите трату и в блоке «Когда пользуемся» выберите «Абонемент»</div>
+        <button class="btn main wide" data-addmode="exp">Внести трату</button></div>`}
+      ${done.length ? `<div class="card"><h3>Закончились</h3><table>${done.map((p) => `<tr class="tap" data-op="${esc(p.id)}"><td>${esc(p.name.replace(/^🎟\s*/u, ''))}</td>
+        <td class="mut">${p.units} из ${p.units}</td></tr>`).join('')}</table></div>` : ''}
+      <div class="hint">Отметка забирает долю абонемента в отчёт «По реализации» на этот день. Перенести или удалить отметку: «Все отметки»</div>`;
+  }
+
+  function mark(p, d) {
+    putOp({ id: uid(), kind: 'use', date: d, use_date: d, use_to: '', amount: '', cur: p.cur, account: p.account, category: p.category,
+      descr: '', note: '', mode: 'now', wallet: '', units: 1, parent: p.id, author: S.me.name, source: 'app', comp: '', rare: '',
+      created: new Date().toISOString().slice(0, 19), deleted: '' });
+    toast('Занятие ' + dm(d) + ' отмечено');
+  }
+  function quickMark(id) {
+    const p = S.ops.find((x) => x.id === id), el = [...document.querySelectorAll('[data-sdate]')].find((x) => x.dataset.sdate === id);
+    const d = el && el.value;
+    if (!p || !d) return toast('Выберите день занятия', true);
+    // двойное нажатие не должно списать два занятия; второе в тот же день можно отметить в «Все отметки»
+    if (usesOf(id).some((u) => (u.use_date || u.date) === d)) return toast('Занятие ' + dm(d) + ' уже отмечено', true);
+    mark(p, d);
+  }
   VIEW.income = () => form((S.draft = S.draft && S.draft.kind === 'topup' ? S.draft : draft('topup')));
 
   function submit() {
@@ -366,16 +415,19 @@
   const pcText = (pc) => (pc === null ? '<span class="mut">–</span>' : `<span class="${pc > 100 ? 'over' : ''}">${num(pc)}%</span>`);
   const endT = (b) => (b < todayISO() ? b : todayISO()); // курс для плана и дата пула: конец периода или сегодня
 
+  const rviewSeg = () => `<div class="seg" style="margin-bottom:12px">${[['pf', 'План-факт'], ['dyn', 'Динамика']].map(([k, t]) =>
+    `<button data-rview="${k}" class="${S.rview === k ? 'on' : ''}">${t}</button>`).join('')}</div>`;
   VIEW.report = (data) => {
     if (S.sub === 'pool') return poolView(data);
     if (S.sub === 'plan') return planView();
     const [a, b] = range(), rep = E.report(data, a, b, S.basis, S.plan, todayISO()), T = endT(b);
     if (S.open) return drill(rep, S.open);
+    if (S.rview === 'dyn') return `${head('Отчёт')}${rviewSeg()}${dynView(data)}${themeHtml()}`;
     const lines = sortRows(rep.lines, 'report', (l, k) => (k === 'name' ? l.name : k === 'fact' ? l.fx[S.cur] : l.pc));
     const pool = E.pool(data, T), poolSum = pool.reduce((s, x) => ({ thb: s.thb + x.thb, rub: s.rub + x.rub, usd: s.usd + x.usd }), { thb: 0, rub: 0, usd: 0 });
     const presets = [['month', 'Месяц'], ['week', 'Неделя'], ['day', 'День'], ['custom', 'Свой']];
     const status = a > todayISO() ? 'период ещё не начался' : rep.k < rep.n ? 'прошло ' + rep.k + ' из ' + daysGen(rep.n) : daysWord(rep.n);
-    return `${head('Отчёт')}
+    return `${head('Отчёт')}${rviewSeg()}
       <div class="card">
         <div class="row">
           <button class="btn" data-range="prev" aria-label="Период раньше">‹</button>
@@ -428,7 +480,8 @@
       const d = dateOf(x);
       if (d !== last) {
         const tot = list.filter((y) => dateOf(y) === d).reduce((s, y) => s + (sumOf(y) || 0), 0);
-        out += `<tr class="day"><td colspan="${cols - 1}">${dayName(d)}</td><td>${tot ? fmt(tot) + ' ' + CS[S.cur] : ''}</td></tr>`;
+        // одна ячейка на всю строку: итог дня не раздувает колонку сумм
+        out += `<tr class="day"><td colspan="${cols}">${dayName(d)}<span class="dt">${tot ? fmt(tot) + ' ' + CS[S.cur] : ''}</span></td></tr>`;
         last = d;
       }
       out += rowHtml(x, true);
@@ -543,36 +596,194 @@
     }
   }
 
+  /* ---------- графики: SVG без библиотек ---------- */
+
+  const SLOTS = 8;
+  const liveLines = () => S.plan.filter((l) => E.NOPLAN.indexOf(l.id) < 0);
+  // Цвет закреплён за статьёй по порядку плана, а не по месту в выборке: фильтр не перекрашивает оставшиеся
+  const lineColor = (id) => { const i = liveLines().findIndex((l) => l.id === id); return i >= 0 && i < SLOTS ? `var(--s${i + 1})` : 'var(--s-other)'; };
+  const CW = 340, CH = 190, PL = 44, PB = 22, PT = 10;
+  const topRound = (x, y, w, h, r) => { r = Math.max(0, Math.min(r, w / 2, h)); return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`; };
+  const nice = (v) => { if (!(v > 0)) return 1; const p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p; };
+  const short = (v) => (Math.abs(v) >= 1e6 ? num(v / 1e6, true) + ' млн' : Math.abs(v) >= 1e4 ? fmt(v / 1000) + ' тыс' : fmt(v));
+  const axis = (max, y) => [0, 0.5, 1].map((f) => `<line x1="${PL}" x2="${CW}" y1="${y(max * f)}" y2="${y(max * f)}" class="gl"/>
+    <text x="${PL - 6}" y="${y(max * f) + 4}" class="ax" text-anchor="end">${short(max * f)}</text>`).join('');
+
+  // Столбики по корзинам, внутри части по статьям с зазором 2px, верх скруглён. Черта на столбике: план корзины
+  function barChart(labels, stacks, plans, sel) {
+    const n = labels.length, tot = stacks.map((st) => st.reduce((t, x) => t + Math.max(0, x.v), 0));
+    const max = nice(Math.max(1, ...tot, ...plans.map((v) => v || 0))), cw = (CW - PL) / n, bw = Math.max(2, Math.min(26, cw * 0.66));
+    const y = (v) => PT + (CH - PT - PB) * (1 - v / max), every = Math.ceil(n / 5);
+    let g = axis(max, y);
+    labels.forEach((lb, i) => {
+      const x0 = PL + cw * i, x = x0 + (cw - bw) / 2;
+      if (i === sel) g += `<rect x="${x0}" y="${PT}" width="${cw}" height="${CH - PT - PB}" class="selbg" rx="4"/>`;
+      let base = y(0);
+      const parts = stacks[i].filter((p) => p.v > 0);
+      parts.forEach((p, j) => {
+        const h = (CH - PT - PB) * (p.v / max), top = base - h;
+        g += j === parts.length - 1 ? `<path d="${topRound(x, top, bw, h, 4)}" fill="${p.color}"/>`
+          : `<rect x="${x}" y="${top + 2}" width="${bw}" height="${Math.max(0, h - 2)}" fill="${p.color}"/>`;
+        base = top;
+      });
+      if (plans[i]) g += `<line x1="${x - 3}" x2="${x + bw + 3}" y1="${y(plans[i])}" y2="${y(plans[i])}" class="pl"/>`;
+      if (i % every === 0) g += `<text x="${x0 + cw / 2}" y="${CH - 6}" class="ax" text-anchor="middle">${lb}</text>`;
+      g += `<rect x="${x0}" y="0" width="${cw}" height="${CH}" fill="transparent" data-dsel="${i}"/>`;
+    });
+    return `<svg viewBox="0 0 ${CW} ${CH}" class="chart" role="img" aria-label="Траты по периодам, таблица ниже">${g}</svg>`;
+  }
+
+  // Линии остатка по дням. Кружки: дни сверок. Нажатие показывает остаток на день
+  function lineChart(labels, series, sel) {
+    const n = labels.length, vals = series.flatMap((s) => s.pts.filter((v) => v !== null));
+    const max = nice(Math.max(1, ...vals)), y = (v) => PT + (CH - PT - PB) * (1 - Math.max(0, v) / max);
+    const x = (i) => PL + 4 + (CW - PL - 10) * (n === 1 ? 0.5 : i / (n - 1)), step = (CW - PL) / n;
+    let g = axis(max, y);
+    [0, Math.floor((n - 1) / 2), n - 1].filter((v, i, a) => a.indexOf(v) === i).forEach((i) =>
+      (g += `<text x="${x(i)}" y="${CH - 6}" class="ax" text-anchor="${i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}">${dm(labels[i])}</text>`));
+    if (sel !== null && sel >= 0) g += `<line x1="${x(sel)}" x2="${x(sel)}" y1="${PT}" y2="${CH - PB}" class="cross"/>`;
+    series.forEach((s) => {
+      let d = '', pen = false;
+      s.pts.forEach((v, i) => { if (v === null) { pen = false; return; } d += (pen ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(v).toFixed(1); pen = true; });
+      g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`;
+      s.marks.forEach((i) => { if (s.pts[i] !== null) g += `<circle cx="${x(i)}" cy="${y(s.pts[i])}" r="4" fill="${s.color}" class="mk"/>`; });
+      if (sel !== null && s.pts[sel] !== null && s.pts[sel] !== undefined) g += `<circle cx="${x(sel)}" cy="${y(s.pts[sel])}" r="5" fill="${s.color}" class="mk"/>`;
+    });
+    labels.forEach((lb, i) => (g += `<rect x="${x(i) - step / 2}" y="0" width="${step}" height="${CH}" fill="transparent" data-bsel="${i}"/>`));
+    return `<svg viewBox="0 0 ${CW} ${CH}" class="chart" role="img" aria-label="Остаток по дням, таблица сверок ниже">${g}</svg>`;
+  }
+  const legend = (items) => `<div class="legend">${items.map(([color, name]) => `<span><i class="sw" style="background:${color}"></i>${esc(name)}</span>`).join('')}</div>`;
+
+  /* ---------- динамика трат: внутри отчёта ---------- */
+
+  const DPRE = [['1m', 'Месяц'], ['3m', '3 мес'], ['6m', 'Полгода'], ['all', 'Всё'], ['custom', 'Свой']];
+  const STEPS = [['day', 'Дни'], ['week', 'Недели'], ['month', 'Месяцы']];
+  function dynRange() {
+    const t = todayISO(), D = S.dyn;
+    if (D.preset === 'custom' && D.from && D.to) return [D.from, D.to];
+    if (D.preset === 'all') return [S.ops.reduce((m, o) => (!o.deleted && o.kind === 'expense' && o.date < m ? o.date : m), t), t];
+    return [E.addDays(addMonths(t, -({ '1m': 1, '6m': 6 }[D.preset] || 3)), 1), t];
+  }
+  const bucketLabel = (k, step) => (step === 'month' ? MON[Number(k.a.slice(5, 7)) - 1] : step === 'week' ? dm(k.a) : String(Number(k.a.slice(8, 10))));
+  const bucketName = (k, step) => (step === 'day' ? dayName(k.a) : label(k.a, k.b)); // неполный месяц label сам пишет датами
+
+  function dynView(data) {
+    const D = S.dyn, [a, b] = dynRange(), n = E.days(a, b);
+    // столбиков больше 62 не влезает: сами берём шаг крупнее и говорим об этом
+    const step = D.step === 'day' && n > 62 ? 'week' : D.step === 'week' && n > 62 * 7 ? 'month' : D.step;
+    const live = liveLines(), chosen = D.lines.length ? live.filter((l) => D.lines.indexOf(l.id) >= 0) : live;
+    const slot = (id) => live.findIndex((l) => l.id === id), fold = !D.lines.length && live.length > SLOTS;
+    const ser = E.series(data, a, b, step, S.basis, S.plan);
+    const stacks = ser.map((k) => {
+      const parts = [];
+      let other = 0;
+      chosen.forEach((l) => { const v = (k.by[l.id] || {})[S.cur] || 0; if (fold && slot(l.id) >= SLOTS) other += v; else parts.push({ id: l.id, v, color: lineColor(l.id) }); });
+      if (fold) parts.push({ id: 'other', v: other, color: 'var(--s-other)' });
+      return parts;
+    });
+    const planThb = (k) => chosen.reduce((t, l) => t + E.planIn(+l.month_thb || 0, k.a, k.b), 0);
+    const plans = ser.map((k) => (planThb(k) ? fromThb(planThb(k), endT(k.b))[S.cur] : null));
+    const sums = stacks.map((st) => st.reduce((t, p) => t + p.v, 0)), total = sums.reduce((t, v) => t + v, 0);
+    const sel = D.sel !== null && D.sel < ser.length ? D.sel : null;
+    const names = {}; live.forEach((l) => (names[l.id] = l.name)); names.other = 'Остальное';
+    const leg = stacks[0] ? stacks[0].map((p) => [p.color, names[p.id]]) : [];
+    const detail = sel === null ? '' : `<div class="card"><div class="row"><h3 class="grow" style="margin:0">${esc(bucketName(ser[sel], step))}</h3>
+        <button class="link" data-dsel="">Закрыть</button></div>
+      <table>${stacks[sel].filter((p) => p.v > 0.5).sort((x, y) => y.v - x.v).map((p) => `<tr><td><i class="sw" style="background:${p.color}"></i>${esc(names[p.id])}</td>
+        <td>${fmt(p.v)} ${CS[S.cur]}</td></tr>`).join('') || '<tr><td class="mut">Трат нет</td></tr>'}
+        <tr class="tot"><td>Всего${plans[sel] ? `<div class="hint">план ${fmt(plans[sel])} ${CS[S.cur]}</div>` : ''}</td><td>${fmt(sums[sel])} ${CS[S.cur]}</td></tr></table></div>`;
+    return `<div class="card">
+        <div class="seg small">${DPRE.map(([k, t]) => `<button data-dpre="${k}" class="${D.preset === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+        ${D.preset === 'custom' ? `<div class="grid2" style="margin-top:4px"><div><label>С</label><input type="date" id="d-from" value="${esc(D.from || a)}"></div>
+          <div><label>По</label><input type="date" id="d-to" value="${esc(D.to || b)}"></div></div>` : ''}
+        <div class="seg" style="margin-top:8px">${STEPS.map(([k, t]) => `<button data-dstep="${k}" class="${step === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <div class="row" style="margin-top:8px"><div class="seg grow">
+          <button data-basis="u" class="${S.basis === 'u' ? 'on' : ''}">По реализации</button>
+          <button data-basis="p" class="${S.basis === 'p' ? 'on' : ''}">По оплате</button></div>${info('basis')}</div>
+        <div class="chips" style="margin-top:12px"><button class="btn ${D.lines.length ? '' : 'on'}" data-dline="">Все статьи</button>${live.map((l) =>
+          `<button class="btn ${D.lines.indexOf(l.id) >= 0 ? 'on' : ''}" data-dline="${esc(l.id)}"><i class="sw" style="background:${lineColor(l.id)}"></i>${esc(l.name)}</button>`).join('')}</div>
+      </div>
+      <div class="card">
+        <div class="hint">${esc(label(a, b))}${step !== D.step ? ', по дням слишком много столбиков, показываю ' + (step === 'week' ? 'недели' : 'месяцы') : ''}</div>
+        <div class="big" style="margin-top:4px">${fmt(total)} ${CS[S.cur]}</div>
+        <div class="hint">${D.lines.length ? esc(chosen.map((l) => l.name).join(', ')) : 'все статьи'}, ${S.basis === 'u' ? 'по реализации' : 'по оплате'}</div>
+        ${barChart(ser.map((k) => bucketLabel(k, step)), stacks, plans, sel)}
+        ${legend(leg.concat(plans.some(Boolean) ? [['var(--text)', 'план']] : []))}
+        <div class="hint" style="margin-top:4px">Нажмите на столбик, чтобы увидеть, из чего он сложился</div>
+      </div>
+      ${detail}
+      <div class="card"><table><thead><tr><th class="l">${step === 'day' ? 'День' : step === 'week' ? 'Неделя' : 'Месяц'}</th><th>Факт</th><th>План</th><th>%</th></tr></thead>
+        <tbody>${ser.map((k, i) => `<tr class="tap" data-dsel="${i}"><td>${esc(bucketName(k, step))}</td><td>${fmt(sums[i])}</td>
+          <td class="mut">${plans[i] ? fmt(plans[i]) : '–'}</td><td>${plans[i] ? pcText(Math.round((sums[i] / plans[i]) * 100)) : '<span class="mut">–</span>'}</td></tr>`).reverse().join('')}</tbody></table>
+        <div class="hint" style="margin-top:8px">Суммы в ${CS[S.cur]}, по курсу ЦБ на день оплаты. План на неделю и день считается из месяца</div></div>`;
+  }
+
   /* ---------- записи ---------- */
 
   const KIND = { use: 'занятие', topup: 'доход', balance: 'сверка', exchange: 'обмен' };
   const opName = (o) => (o.kind === 'use' ? ((S.ops.find((x) => x.id === o.parent) || {}).descr || 'абонемент') + ', занятие' : o.descr || o.category);
   const opMoney = (o) => (o.kind === 'use' || o.amount === '' ? null : fxOp(o));
 
+  const LKINDS = [['expense', 'Траты'], ['topup', 'Доходы'], ['exchange', 'Обмены'], ['balance', 'Сверки']];
+  const ACC_SHORT = { 'наличные ฿': '฿ нал', 'наличные $': '$ нал', 'Visa $': 'Visa', 'Т-Банк ₽': 'Т-Банк' };
+  const accShort = (a) => ACC_SHORT[a] || a || '';
+  const accChip = (a) => (a ? `<span class="acc ${kindOf(a)}">${esc(accShort(a))}</span>` : '');
+  const ddmm = (d) => d.slice(8, 10) + '.' + d.slice(5, 7);
+  const catOf = (o) => (o.kind === 'use' ? (S.ops.find((x) => x.id === o.parent) || {}).category || '' : o.category || '');
+  // Сумма записи в выбранной валюте. У занятия своей суммы нет: показываем долю абонемента, в итоги она не идёт
+  function listMoney(o) {
+    if (o.kind !== 'use') return o.amount === '' ? null : fxOp(o);
+    const p = S.ops.find((x) => x.id === o.parent);
+    return p ? E.money({ amount: +p.amount / Math.max(1, +p.units || 1), cur: p.cur, date: p.date }, S.rates) : null;
+  }
+  const counted = (o) => o.kind !== 'use' && o.kind !== 'balance'; // занятие это часть оплаченного абонемента, сверки не складываются
+
   VIEW.list = () => {
-    const all = S.ops.filter((o) => !o.deleted && (S.me.owner || ['balance', 'topup'].indexOf(o.kind) < 0));
-    if (!all.length) return `<h2>Записи</h2><div class="card"><h3>Пока пусто</h3>
-      <div class="hint" style="margin-bottom:12px">Здесь появятся траты и доходы, которые вы внесёте</div>
-      <button class="btn main wide" data-tab="add">Внести трату</button></div>`;
+    const kinds = LKINDS.filter(([k]) => S.me.owner || ['balance', 'topup'].indexOf(k) < 0);
+    if (!kinds.some(([k]) => k === S.lk)) S.lk = 'expense';
+    const f = S.lf, isExp = S.lk === 'expense';
+    const base = S.ops.filter((o) => !o.deleted && (o.kind === S.lk || (isExp && o.kind === 'use')));
+    const opts = (vals) => [...new Set(vals.filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ru'));
+    const cats = opts(base.map(catOf)), accs = opts(base.map((o) => o.account).concat(base.map((o) => o.account2))), whos = opts(base.map((o) => o.author));
+    const all = base.filter((o) => (!f.cat || !isExp || catOf(o) === f.cat) && (!f.acc || o.account === f.acc || o.account2 === f.acc)
+      && (!f.who || o.author === f.who) && (!f.from || o.date >= f.from) && (!f.to || o.date <= f.to));
+    const cols = [['date', 'Дата'], ['name', 'Что'], ['cat', 'Статья'], ['acc', 'Счёт'], ['who', 'Кто'], ['amt', 'Сумма']]
+      .filter(([k]) => (k !== 'cat' || isExp) && (k !== 'name' || S.lk !== 'balance')); // у сверки название это просто «сверка счёта»
+    const val = (o, k) => (k === 'date' ? o.date + (o.created || '') + o.id : k === 'name' ? opName(o) : k === 'cat' ? catOf(o)
+      : k === 'acc' ? accShort(o.account) : k === 'who' ? o.author || '' : (listMoney(o) || {})[S.cur]);
     const byDate = S.sort.list.k === 'date';
-    const list = sortRows(all, 'list', (o, k) => (k === 'date' ? o.date + (o.created || '') + o.id : k === 'name' ? opName(o) : (opMoney(o) || {})[S.cur]));
-    const shown = list.slice(0, S.more.list);
-    const row = (o, inDay) => {
-      const m = opMoney(o);
-      return `<tr class="tap${inDay ? ' in' : ''}" data-op="${esc(o.id)}"><td>${esc(opName(o))}
-        <div class="hint">${byDate ? '' : dm(o.date) + ', '}${esc(KIND[o.kind] || o.category)}${o.author ? ', ' + esc(o.author) : ''} ${accTag(o.account)} ${whenTag(o)}</div></td>
-        <td>${m ? amt(m) + orig(o) : o.kind === 'use' ? '<span class="mut">–</span>' : money(o.cur, +o.amount)}</td></tr>`;
+    const list = sortRows(all, 'list', val), shown = list.slice(0, S.more.list);
+    const sum = all.filter(counted).reduce((t, o) => t + ((listMoney(o) || {})[S.cur] || 0), 0);
+    const cell = {
+      date: (o) => `<td class="l mut">${ddmm(o.date)}</td>`,
+      name: (o) => `<td class="l nm"><div class="clamp">${esc(opName(o))}</div>${o.note ? `<div class="hint clamp">${esc(o.note)}</div>` : ''}</td>`,
+      cat: (o) => `<td class="l"><div class="ell">${esc(catOf(o))}</div></td>`,
+      acc: (o) => `<td class="l">${accChip(o.account)}${o.kind === 'exchange' ? `<div class="hint">→ ${accChip(o.account2)}</div>` : ''}</td>`,
+      who: (o) => `<td class="mut">${esc((o.author || '?').slice(0, 1).toUpperCase())}</td>`,
+      amt: (o) => { const m = listMoney(o); return `<td class="${counted(o) || o.kind === 'balance' ? '' : 'mut'}">${m ? fmt(m[S.cur]) : '–'}</td>`; },
     };
+    const row = (o) => `<tr class="tap" data-op="${esc(o.id)}">${cols.map(([k]) => cell[k](o)).join('')}</tr>`;
+    const sel = (k, title, vals, show) => `<select id="l-${k}" aria-label="${title}"><option value="">${title}</option>${vals.map((v) =>
+      `<option value="${esc(v)}" ${f[k] === v ? 'selected' : ''}>${esc(show ? show(v) : v)}</option>`).join('')}</select>`;
+    const active = f.cat || f.acc || f.who || f.from || f.to;
+    const selects = [isExp ? sel('cat', 'Статья', cats) : '', sel('acc', 'Счёт', accs, accShort), sel('who', 'Кто', whos)].filter(Boolean);
     return `${head('Записи')}
-      <div class="card">${sortNote('list')}
-        <table><thead><tr>${sortHead('list', byDate ? 'date' : 'name', byDate ? 'По дням' : 'Запись', true)}${sortHead('list', 'amt', 'Сумма')}</tr></thead>
-        <tbody>${withDays(shown, byDate, 2, (o) => o.date, row, (o) => (o.kind === 'expense' ? (opMoney(o) || {})[S.cur] : 0))}</tbody></table>
-        ${list.length > shown.length ? `<button class="btn wide" style="margin-top:12px" data-more="list">Показать ещё ${Math.min(60, list.length - shown.length)} из ${list.length - shown.length}</button>` : ''}
-        <div class="row" style="margin-top:12px"><span class="hint grow">Сортировать</span>
-          <button class="link" data-sortset="list|date">По дате</button><button class="link" data-sortset="list|name">По названию</button><button class="link" data-sortset="list|amt">По сумме</button></div>
+      <div class="card">
+        <div class="seg">${kinds.map(([k, t]) => `<button data-lk="${k}" class="${S.lk === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+        <div class="fgrid" style="grid-template-columns:repeat(${selects.length}, minmax(0, 1fr))">${selects.join('')}</div>
+        <div class="grid2"><div><label>С</label><input type="date" id="l-from" value="${esc(f.from)}"></div>
+          <div><label>По</label><input type="date" id="l-to" value="${esc(f.to)}"></div></div>
+        <div class="row" style="margin-top:8px"><span class="hint grow">${list.length} ${plural(list.length, 'запись', 'записи', 'записей')}${
+          S.lk !== 'balance' && sum ? ', всего ' + fmt(sum) + ' ' + CS[S.cur] : ''}</span>${active ? '<button class="link" data-lreset="1">Сбросить фильтры</button>' : ''}</div>
       </div>
-      <div class="hint">Нажмите на запись, чтобы поправить сумму, статью, даты или удалить. В итоге дня только траты</div>`;
+      <div class="card">${sortNote('list')}${list.length ? `<table class="lt"><thead><tr>${cols.map(([k, t], i) => sortHead('list', k, t, i < cols.length - 2 && k !== 'who')).join('')}</tr></thead>
+        <tbody>${withDays(shown, byDate, cols.length, (o) => o.date, row, (o) => (counted(o) ? (listMoney(o) || {})[S.cur] : 0))}</tbody></table>
+        ${list.length > shown.length ? `<button class="btn wide" style="margin-top:12px" data-more="list">Показать ещё ${Math.min(60, list.length - shown.length)} из ${list.length - shown.length}</button>` : ''}`
+        : `<div class="hint">${base.length ? 'Под эти фильтры ничего не подходит' : 'Пока пусто'}</div>`}
+      </div>
+      <div class="hint">Нажмите на заголовок, чтобы отсортировать, на запись, чтобы поправить или удалить. ${isExp ? 'Занятия абонементов серым: их деньги уже в оплате абонемента, в итоги они не входят' : ''}</div>`;
   };
+  const plural = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : [2, 3, 4].indexOf(n % 10) >= 0 && [12, 13, 14].indexOf(n % 100) < 0 ? few : many);
 
   /* ---------- правка записи ---------- */
 
@@ -625,12 +836,25 @@
     return `<div class="sheet" id="sheet"><div>${head}
       <div class="grid2" style="margin-top:12px">
         <div><label>Сумма, ${SYM[o.cur] || o.cur}</label><input id="e-amount" inputmode="decimal" value="${esc(e.amount)}"></div>
-        <div><label>Дата оплаты</label><input type="date" id="e-date" value="${esc(e.date)}"></div>
-      </div>${conv}
+        <div><label>${o.kind === 'expense' ? 'Дата оплаты' : 'Дата'}</label><input type="date" id="e-date" value="${esc(e.date)}"></div>
+      </div>${conv}${o.kind === 'balance' ? checkHtml(o) : ''}
       <label>Название</label><input id="e-descr" value="${esc(e.descr)}">
       <label>Комментарий: почему сумма такая</label><input id="e-note" value="${esc(e.note)}" placeholder="минус доля брата">
       ${o.kind === 'expense' ? `<label>Статья</label>${catGrid(e.cat, 'ecat')}` : ''}
       ${when}${btns}</div></div>`;
+  }
+
+  // Из чего расхождение сверки: прошлая сверка, движения между ними, сколько должно было остаться
+  function checkHtml(o) {
+    const c = E.checks(S.ops, S.rates, S.me.name).find((x) => x.snap.id === o.id);
+    if (!c) return '';
+    if (!c.prev) return '<div class="hint" style="margin-top:8px">Первая сверка этого счёта: сравнивать не с чем</div>';
+    const m = (x) => money(c.cur, x), f = c.flows;
+    const line = (t, x) => (Math.abs(x) >= 0.005 ? `<tr><td>${t}</td><td>${(x > 0 ? '+' : '') + m(x)}</td></tr>` : '');
+    return `<table style="margin-top:12px"><tr><td>Прошлая сверка ${dm(c.prev.date)}</td><td>${m(c.actual - c.diff - f.spent - f.income - f.exIn - f.exOut)}</td></tr>
+      ${line('Траты', f.spent)}${line('Доходы', f.income)}${line('Обмены', f.exIn + f.exOut)}
+      <tr><td>Должно было остаться</td><td>${m(c.expected)}</td></tr><tr><td>Записано в сверке</td><td>${m(c.actual)}</td></tr>
+      <tr class="tot"><td>Расхождение<div class="hint">${c.diff < 0 ? 'ушло, но не записано' : c.diff > 0 ? 'пришло, но не записано' : 'всё сходится'}</div></td><td>${(c.diff > 0 ? '+' : '') + m(c.diff)}</td></tr></table>`;
   }
 
   function closeEdit() { S.edit = null; S.ed = null; }
@@ -671,10 +895,7 @@
     const p = S.ops.find((x) => x.id === S.edit), d = S.ed.mark;
     if (!d) return toast('Выберите день занятия', true);
     S.ed.mark = todayISO();
-    putOp({ id: uid(), kind: 'use', date: d, use_date: d, use_to: '', amount: '', cur: p.cur, account: p.account, category: p.category,
-      descr: '', note: '', mode: 'now', wallet: '', units: 1, parent: p.id, author: S.me.name, source: 'app', comp: '', rare: '',
-      created: new Date().toISOString().slice(0, 19), deleted: '' });
-    toast('Занятие ' + dm(d) + ' отмечено');
+    mark(p, d);
   }
   function moveSession(remove) {
     readEdit();
@@ -688,32 +909,73 @@
 
   /* ---------- баланс ---------- */
 
+  // Сумма счёта в выбранной валюте по курсу ЦБ на день
+  const accIn = (v, cur, d) => { const R = E.rateOn(S.rates, d), rub = v * (R[cur] || 0); return { rub, thb: R.THB ? rub / R.THB : 0, usd: R.USD ? rub / R.USD : 0 }; };
+
   VIEW.balance = () => {
-    const b = E.balances(S.ops, S.rates, S.me.name), today = todayISO(), R = E.rateOn(S.rates, today);
-    const inCur = (x, cur) => { const rub = x * (R[cur] || 0); return { rub, thb: R.THB ? rub / R.THB : 0, usd: R.USD ? rub / R.USD : 0 }; };
+    const b = E.balances(S.ops, S.rates, S.me.name), today = todayISO();
     const accounts = [...new Set(PAYS.map((p) => p[2]).concat(S.ops.map((o) => o.account)).filter(Boolean))];
     const all = { thb: 0, rub: 0, usd: 0 };
-    accounts.forEach((a) => { if (b[a]) { const v = inCur(b[a].total, b[a].cur); all.thb += v.thb; all.rub += v.rub; all.usd += v.usd; } });
+    accounts.forEach((a) => { if (b[a]) { const v = accIn(b[a].total, b[a].cur, today); all.thb += v.thb; all.rub += v.rub; all.usd += v.usd; } });
     return `${head('Баланс')}
       <div class="card"><table>${accounts.map((a) => `<tr class="tap" data-acc="${esc(a)}"><td>${accTag(a)}
         <div class="hint">${b[a] ? 'сверено ' + dm(b[a].snap.date) + ', сейчас ' + money(b[a].cur, b[a].total) : 'нажмите, чтобы сверить'}</div></td>
-        <td>${b[a] ? amt(inCur(b[a].total, b[a].cur)) : '<span class="mut">–</span>'}</td></tr>`).join('')}
+        <td>${b[a] ? amt(accIn(b[a].total, b[a].cur, today)) : '<span class="mut">–</span>'}</td></tr>`).join('')}
         <tr class="tot"><td>Всё вместе</td><td>${amt(all)}</td></tr></table>
-        <div class="hint" style="margin-top:12px">По курсу ЦБ на сегодня. Траты обоих уменьшают остаток, сверки и доходы ваши</div></div>
+        <div class="hint" style="margin-top:12px">Нажмите на счёт, чтобы записать, сколько на нём сейчас. По курсу ЦБ на сегодня. Траты обоих уменьшают остаток</div></div>
+      ${history()}
       ${S.balAcc ? `<div class="sheet"><div><h3>Сверить «${esc(S.balAcc)}»</h3>
-        <div class="hint">Сколько сейчас на счёте. После сверки приложение считает от этой суммы</div>
+        <div class="hint">Сколько было на счёте в этот день. Дальше приложение считает от этой суммы</div>
         <input class="sum" id="b-amount" inputmode="decimal" placeholder="0" style="margin-top:12px">
+        <label>На какой день</label><input type="date" id="b-date" value="${today}" max="${today}">
         <button class="btn main wide" id="b-save" style="margin-top:16px">Записать остаток</button>
         <button class="btn wide" id="b-close" style="margin-top:8px">Отмена</button></div></div>` : ''}
       ${S.code ? `<div class="card hint">Код для второго человека: <b>${esc(S.code)}</b>, он отправляет боту «/join ${esc(S.code)}»</div>` : ''}`;
   };
 
+  // Динамика остатка: по дням от первой сверки, общий или по одному счёту, и таблица сверок с расхождением
+  function history() {
+    const C = E.checks(S.ops, S.rates, S.me.name), today = todayISO();
+    if (!C.length) return '<div class="card"><h3>Динамика остатка</h3><div class="hint">Появится после первой сверки</div></div>';
+    const a = C[0].snap.date, SER = E.balanceSeries(S.ops, S.rates, S.me.name, a, today), accs = Object.keys(SER);
+    if (S.bacc && accs.indexOf(S.bacc) < 0) S.bacc = '';
+    const labels = [];
+    for (let d = a; d <= today; d = E.addDays(d, 1)) labels.push(d);
+    const inCur = (acc, i) => (SER[acc].pts[i] === null ? null : accIn(SER[acc].pts[i], SER[acc].cur, labels[i])[S.cur]);
+    const pts = labels.map((d, i) => {
+      if (S.bacc) return inCur(S.bacc, i);
+      const v = accs.map((acc) => inCur(acc, i)).filter((x) => x !== null);
+      return v.length ? v.reduce((t, x) => t + x, 0) : null;
+    });
+    const shown = C.filter((c) => !S.bacc || c.acc === S.bacc);
+    const marks = [...new Set(shown.map((c) => labels.indexOf(c.snap.date)).filter((i) => i >= 0))];
+    const sel = S.bsel !== null && S.bsel < labels.length ? S.bsel : labels.length - 1;
+    const firstI = pts.findIndex((v) => v !== null), delta = pts[sel] !== null && firstI >= 0 ? pts[sel] - pts[firstI] : null;
+    const rows = shown.slice().reverse();
+    const c2 = (c, v) => (v === null ? '<span class="mut">–</span>' : fmt(accIn(v, c.cur, c.snap.date)[S.cur]));
+    return `<div class="card">
+        <div class="row" style="margin-bottom:8px"><h3 class="grow" style="margin:0">Динамика остатка</h3>${info('checks')}</div>
+        <div class="chips">${[['', 'Всё вместе']].concat(accs.map((x) => [x, accShort(x)])).map(([k, t]) =>
+          `<button class="btn ${S.bacc === k ? 'on' : ''}" data-bacc="${esc(k)}">${esc(t)}</button>`).join('')}</div>
+        <div class="big">${pts[sel] === null ? '–' : fmt(pts[sel]) + ' ' + CS[S.cur]}</div>
+        <div class="hint">${dayName(labels[sel])}${delta !== null && sel !== firstI ? ', с ' + dm(labels[firstI]) + ' ' + (delta >= 0 ? '+' : '') + fmt(delta) + ' ' + CS[S.cur] : ''}</div>
+        ${lineChart(labels, [{ color: 'var(--s1)', pts, marks }], sel)}
+        <div class="hint">Кружки: дни сверок. Между ними остаток посчитан по записям. Нажмите на график, чтобы увидеть день</div>
+      </div>
+      <div class="card"><h3>Сверки</h3><table><thead><tr><th class="l">Дата</th><th class="l">Счёт</th><th>Остаток</th><th>Расхождение</th></tr></thead>
+        <tbody>${rows.map((c) => `<tr class="tap" data-op="${esc(c.snap.id)}"><td class="mut">${ddmm(c.snap.date)}</td><td class="l">${accChip(c.acc)}</td>
+          <td>${c2(c, c.actual)}</td><td class="${c.diff !== null && Math.abs(c.diff) >= 0.5 ? (c.diff < 0 ? 'neg' : '') : 'mut'}">${c.diff === null ? 'первая' : (c.diff > 0 ? '+' : '') + c2(c, c.diff)}</td></tr>`).join('')}</tbody></table>
+        <div class="hint" style="margin-top:8px">Суммы в ${CS[S.cur]}. Нажмите на сверку, чтобы увидеть, из чего расхождение, поправить сумму или дату, удалить</div></div>`;
+  }
+
   function saveBalance() {
     const acc = S.balAcc, cur = (PAYS.find((p) => p[2] === acc) || [, 'THB'])[1];
-    const amount = parseNum(document.getElementById('b-amount').value);
+    const amount = parseNum(document.getElementById('b-amount').value), day = (document.getElementById('b-date') || {}).value || todayISO();
     if (!(amount >= 0)) return toast('Нужно число', true);
+    if (day > todayISO()) return toast('Сверка не может быть в будущем', true);
     S.balAcc = null;
-    putOp({ id: uid(), kind: 'balance', date: todayISO(), amount, cur, account: acc, category: 'сверка',
+    S.bsel = null;
+    putOp({ id: uid(), kind: 'balance', date: day, amount, cur, account: acc, category: 'сверка',
       descr: 'сверка ' + acc, note: '', mode: 'now', units: 1, author: S.me.name, source: 'app',
       created: new Date().toISOString().slice(0, 19), deleted: '' });
     toast('Остаток записан');
@@ -727,7 +989,8 @@
     const w = sc === 'f' ? S.draft && S.draft.when : S.ed && S.ed.when;
     if (!w) return;
     const g = (id) => { const el = document.getElementById(sc + '-' + id); return el ? el.value : null; };
-    const day = g('wday'), from = g('wfrom'), to = g('wto'), wallet = g('wallet');
+    const day = g('wday'), from = g('wfrom'), to = g('wto'), wallet = g('wallet'), units = g('wunits');
+    if (units !== null && parseInt(units, 10) > 1) w.units = parseInt(units, 10);
     if (day !== null && day) { w.day = day; w.unknown = false; }
     if (from !== null) w.from = from;
     if (to !== null) w.to = to;
@@ -736,6 +999,9 @@
   function readAll() { readForm(); readEdit(); }
 
   document.addEventListener('click', (e) => {
+    const hit = e.target.closest('[data-dsel], [data-bsel]'); // столбик или день на графике
+    if (hit && hit.dataset.dsel !== undefined) { S.dyn.sel = hit.dataset.dsel === '' || +hit.dataset.dsel === S.dyn.sel ? null : +hit.dataset.dsel; return paint(); }
+    if (hit && hit.dataset.bsel !== undefined) { S.bsel = +hit.dataset.bsel; return paint(); }
     const b = e.target.closest('button, tr.tap');
     if (!b || b.closest('.gloss')) return;
     const d = b.dataset;
@@ -753,10 +1019,22 @@
       S.sort[scope] = cur.k === k ? { k, dir: -cur.dir } : { k, dir: FIRST_UP.indexOf(k) >= 0 ? 1 : -1 };
       return paint();
     }
-    if (d.sortset) { const [scope, k] = d.sortset.split('|'); S.sort[scope] = k === 'date' ? Object.assign({}, DEF_SORT[scope]) : { k, dir: FIRST_UP.indexOf(k) >= 0 ? 1 : -1 }; return paint(); }
     if (d.sortreset) { S.sort[d.sortreset] = Object.assign({}, DEF_SORT[d.sortreset]); return paint(); }
     if (d.more) { S.more[d.more] += 60; return paint(); }
     if (d.pay !== undefined) { readForm(); S.draft.pay = +d.pay; return paint(); }
+    if (d.addmode) { readForm(); S.addMode = d.addmode; return paint(); }
+    if (d.rview) { S.rview = d.rview; S.open = null; S.sub = null; return paint(); }
+    if (d.dpre) { S.dyn.preset = d.dpre; S.dyn.sel = null; return paint(); }
+    if (d.dstep) { S.dyn.step = d.dstep; S.dyn.sel = null; return paint(); }
+    if (d.dline !== undefined) {
+      const L = S.dyn.lines;
+      S.dyn.lines = d.dline === '' ? [] : L.indexOf(d.dline) >= 0 ? L.filter((x) => x !== d.dline) : L.concat([d.dline]);
+      return paint();
+    }
+    if (d.bacc !== undefined) { S.bacc = d.bacc; return paint(); }
+    if (d.smark) return quickMark(d.smark);
+    if (d.lk) { S.lk = d.lk; S.lf.cat = ''; S.more.list = 60; return paint(); }
+    if (d.lreset) { S.lf = { cat: '', acc: '', who: '', from: '', to: '' }; return paint(); }
     if (d.cat) {
       readForm();
       S.draft.cat = d.cat;
@@ -838,6 +1116,14 @@
   // даты меняют подписи (дней в периоде, цена дня), поэтому после выбора даты перерисовываем
   document.addEventListener('change', (e) => {
     const id = e.target.id || '';
+    if (id === 'd-from' || id === 'd-to') {
+      const a = document.getElementById('d-from').value, b = document.getElementById('d-to').value;
+      if (!a || !b) return;
+      if (b < a) return toast('Конец периода раньше начала', true);
+      Object.assign(S.dyn, { from: a, to: b, sel: null });
+      return paint();
+    }
+    if (/^l-(cat|acc|who|from|to)$/.test(id)) { S.lf[id.slice(2)] = e.target.value; S.more.list = 60; return paint(); }
     if (id === 'r-from' || id === 'r-to') {
       const a = document.getElementById('r-from').value, b = document.getElementById('r-to').value;
       if (!a || !b) return;

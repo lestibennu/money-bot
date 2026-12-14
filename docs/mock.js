@@ -10,8 +10,10 @@
   const monthStart = (k) => { const x = new Date(today + 'T00:00:00Z'); x.setUTCDate(1); x.setUTCMonth(x.getUTCMonth() + k); return x.toISOString().slice(0, 10); };
   const plus = (s, n) => { const x = new Date(s + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
   let seq = 0;
-  // id как у настоящих записей бота и выписки («bot:12», «visa7254:…»): на «m12» склейка по «:номер» не ловилась
-  const op = (o) => Object.assign({ id: 'bot:' + ++seq, kind: 'expense', cur: 'THB', account: 'наличные ฿', mode: 'now', use_date: '', use_to: '',
+  const E_byTime = (x, y) => (x.date !== y.date ? (x.date < y.date ? -1 : 1) : x.created < y.created ? -1 : x.created > y.created ? 1 : 0);
+  // id как у настоящих записей бота и выписки («bot:12»): на «m12» не ловилась склейка строк по «:номер».
+  // created как у настоящих записей: по нему остаток решает, что в один день было после сверки
+  const op = (o) => Object.assign({ id: 'bot:' + ++seq, created: (o.date || '') + (o.kind === 'balance' ? 'T08:00:00' : 'T12:00:00'), kind: 'expense', cur: 'THB', account: 'наличные ฿', mode: 'now', use_date: '', use_to: '',
     units: 1, wallet: '', parent: '', note: '', author: 'Костя', source: 'mock', comp: '', deleted: '' }, o);
   const ops = [];
 
@@ -61,12 +63,13 @@
   ops.push(op({ kind: 'balance', date: d(-10), amount: 20000, category: 'сверка', descr: 'сверка наличные ฿' }));
   ops.push(op({ kind: 'balance', date: d(-10), amount: 2000, cur: 'USD', account: 'Visa $', category: 'сверка', descr: 'сверка Visa $' }));
   ops.push(op({ kind: 'balance', date: d(-10), amount: 90000, cur: 'RUB', account: 'Т-Банк ₽', category: 'сверка', descr: 'сверка Т-Банк ₽' }));
-  // balances считает записи после сверки по id: id идут по дате, сверка раньше трат того же дня.
-  // Заглавная M меньше «a», с которой начинаются id новых записей страницы, поэтому новые траты тоже попадают после сверки
-  ops.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.kind === 'balance' ? -1 : 0) - (b.kind === 'balance' ? -1 : 0)));
-  const ren = {};
-  ops.forEach((o, i) => (ren[o.id] = 'M' + String(i + 1).padStart(3, '0')));
-  ops.forEach((o) => { o.id = ren[o.id]; if (o.parent) o.parent = ren[o.parent]; });
+  // Сверки раньше: на них видно, как остаток менялся, и расхождение между записями и тем, что оказалось на счёте
+  [[-40, 35000, 3500, 120000], [-25, 26000, 2600, 0]].forEach(([n, cash, visa, tb]) => {
+    ops.push(op({ kind: 'balance', date: d(n), amount: cash, category: 'сверка', descr: 'сверка наличные ฿' }));
+    ops.push(op({ kind: 'balance', date: d(n), amount: visa, cur: 'USD', account: 'Visa $', category: 'сверка', descr: 'сверка Visa $' }));
+    if (tb) ops.push(op({ kind: 'balance', date: d(n), amount: tb, cur: 'RUB', account: 'Т-Банк ₽', category: 'сверка', descr: 'сверка Т-Банк ₽' }));
+  });
+  ops.sort((a, b) => E_byTime(a, b));
 
   let plan = [
     { id: 'housing', name: 'Жильё', reasons: 'жильё', match: '', month_thb: 17000, noplan: '' },

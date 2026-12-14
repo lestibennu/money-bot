@@ -151,3 +151,34 @@ test('доли периода склеиваются по своей оплат�
   near(by['visa7254:101'], 300, 'период');
   near(by['visa7254:102'], 900, 'обычная трата');
 });
+
+test('сверка задним числом: остаток и расхождение считаются по дате, а не по порядку внесения', () => {
+  const b = (o) => Object.assign({ kind: 'balance', cur: 'THB', account: 'нал', author: 'К', category: 'сверка' }, o);
+  const x = (o) => Object.assign({ kind: 'expense', cur: 'THB', account: 'нал', author: 'А' }, o);
+  const ops = [
+    b({ id: 'a1', date: '2026-12-01', amount: 1000, created: '2026-12-01T08:00' }),
+    x({ id: 'a2', date: '2026-12-02', amount: 200, created: '2026-12-02T10:00' }),
+    x({ id: 'a3', date: '2026-12-05', amount: 100, created: '2026-12-05T10:00' }),
+    // внесена 14.12 с датой 03.12, id новее всех трат: раньше трата 05.12 из-за этого выпадала
+    b({ id: 'z9', date: '2026-12-03', amount: 750, created: '2026-12-14T09:00' }),
+  ];
+  near(E.balances(ops, RATES, 'К')['нал'].total, 650, 'остаток сейчас');
+  const c = E.checks(ops, RATES, 'К');
+  assert.equal(c.length, 2);
+  near(c[1].expected, 800, 'по записям к 03.12');
+  near(c[1].diff, -50, 'расхождение');
+  const ser = E.balanceSeries(ops, RATES, 'К', '2026-11-30', '2026-12-05')['нал'].pts;
+  assert.deepStrictEqual(ser.map((v) => (v === null ? null : Math.round(v))), [null, 1000, 800, 750, 750, 650]);
+});
+
+test('динамика: сумма недель равна факту отчёта за тот же отрезок', async () => {
+  const st = await window.MockApi('state', { pass: '1234' });
+  const data = E.build(st.ops, st.rates);
+  const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const [a, b] = E.monthOf(E.addDays(E.monthOf(today)[0], -1)); // прошлый месяц целиком
+  for (const step of ['day', 'week', 'month']) {
+    const s = E.series(data, a, b, step, 'u', st.plan);
+    near(s.reduce((t, k) => t + k.total.thb, 0), E.report(data, a, b, 'u', st.plan, today).total.fact, 'шаг ' + step);
+    assert.equal(s[0].a, a); assert.equal(s[s.length - 1].b, b);
+  }
+});
