@@ -177,8 +177,28 @@ test('динамика: сумма недель равна факту отчёт
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const [a, b] = E.monthOf(E.addDays(E.monthOf(today)[0], -1)); // прошлый месяц целиком
   for (const step of ['day', 'week', 'month']) {
-    const s = E.series(data, a, b, step, 'u', st.plan);
-    near(s.reduce((t, k) => t + k.total.thb, 0), E.report(data, a, b, 'u', st.plan, today).total.fact, 'шаг ' + step);
-    assert.equal(s[0].a, a); assert.equal(s[s.length - 1].b, b);
+    const s = E.series(data, a, b, step, 'u', st.plan), A = s[0].a, B = s[s.length - 1].b;
+    near(s.reduce((t, k) => t + k.total.thb, 0), E.report(data, A, B, 'u', st.plan, today).total.fact, 'шаг ' + step);
+    // неделя всегда целая, с понедельника: у текущей недели план всей недели, а не прошедших дней
+    assert.equal(A, step === 'week' ? E.weekStart(a, 1) : a);
+    assert.equal(B, step === 'week' ? E.addDays(E.weekStart(b, 1), 6) : b);
   }
+  // по статьям, как их вносят: еда, такси, хобби
+  const byCat = E.series(data, a, b, 'month', 'u', st.plan, (r) => r.reason);
+  assert.ok(byCat[0].by['еда'].thb > 0);
+});
+
+test('остаток: запись с непонятной суммой не ломает счёт, а попадает в список; сверка Visa в долларах', () => {
+  const ops = [
+    { id: 'a1', kind: 'balance', date: '2026-12-01', amount: 100, cur: 'USD', account: 'Visa $', author: 'К', created: '1' },
+    { id: 'a2', kind: 'expense', date: '2026-12-02', amount: '2026-12-05', cur: 'USD', account: 'Visa $', author: 'А', created: '2' },
+    { id: 'a3', kind: 'expense', date: '2026-12-03', amount: '10,5', cur: 'USD', account: 'Visa $', author: 'А', created: '3' },
+    { id: 'a4', kind: 'exchange', date: '2026-12-04', amount: 20, cur: 'USD', account: 'Visa $', account2: 'наличные ฿', author: 'К', created: '4' },
+  ];
+  const b = E.balances(ops, RATES, 'К')['Visa $'];
+  assert.equal(b.cur, 'USD');
+  near(b.total, 100 - 10.5 - 20, 'остаток без битой записи');
+  assert.deepStrictEqual(b.bad.map((o) => o.id), ['a2']);
+  assert.ok(E.checks(ops, RATES, 'К').every((c) => c.diff === null || isFinite(c.diff)));
+  assert.equal(E.accCur('Visa $'), 'USD'); assert.equal(E.accCur('TrueMoney ฿'), 'THB');
 });

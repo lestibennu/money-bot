@@ -27,8 +27,17 @@
     return { RUB: 1, USD: +r.USD || 0, THB: +r.THB || 0, EUR: +r.EUR || 0, MYR: +r.MYR || 0 };
   }
 
+  // Сумма из таблицы: число, «1 234,5» или пусто. Дата, в которую таблица превратила число, это NaN, а не год 2026
+  const num = (x) => {
+    if (typeof x === 'number') return x;
+    const t = String(x === undefined || x === null ? '' : x).replace(/[\s\u00a0]/g, '').replace(',', '.');
+    return t === '' ? 0 : /^-?\d+(\.\d+)?$/.test(t) ? +t : NaN;
+  };
+  // Валюта счёта по значку в названии: «Visa $» в долларах, даже если оплата с неё была в батах
+  const accCur = (a) => ({ '฿': 'THB', $: 'USD', '₽': 'RUB' })[String(a || '').trim().slice(-1)] || '';
+
   const money = (op, rates) => {
-    const R = rateOn(rates, op.date), k = R[op.cur] || 0, rub = (+op.amount || 0) * k;
+    const R = rateOn(rates, op.date), k = R[op.cur] || 0, rub = (num(op.amount) || 0) * k;
     return { rub, thb: R.THB ? rub / R.THB : 0, usd: R.USD ? rub / R.USD : 0 };
   };
 
@@ -236,21 +245,26 @@
     [...new Set(live.map((o) => o.account).concat(live.map((o) => o.account2)).filter(Boolean))].forEach((acc) => {
       const snaps = live.filter((o) => o.kind === 'balance' && o.account === acc && o.author === owner).sort(byTime);
       if (!snaps.length) return;
-      const cur = snaps[snaps.length - 1].cur;
+      const cur = accCur(acc) || snaps[snaps.length - 1].cur;
       const conv = (x, from, date) => {
         if (from === cur) return x;
         const R = rateOn(rates, date);
         return R[cur] ? (x * (R[from] || 0)) / R[cur] : 0;
       };
-      const moves = [];
+      // запись с непонятной суммой не считаем, а показываем: одна такая делала «не число» из всего остатка
+      const moves = [], bad = [];
+      const add = (o, x, from, sign, t) => { const v = num(x); if (isFinite(v) && from) moves.push({ o, x: sign * conv(v, from, o.date), t }); else bad.push(o); };
       live.forEach((o) => {
-        if (o.account === acc && o.kind === 'expense') moves.push({ o, x: -conv(+o.amount, o.cur, o.date), t: 'spent' });
-        if (o.account === acc && o.kind === 'exchange') moves.push({ o, x: -conv(+o.amount, o.cur, o.date), t: 'exOut' });
-        if (o.account === acc && o.kind === 'topup') moves.push({ o, x: conv(+o.amount, o.cur, o.date), t: 'income' });
-        if (o.kind === 'exchange' && o.account2 === acc) moves.push({ o, x: conv(+o.amount2, o.cur2, o.date), t: 'exIn' });
+        if (o.account === acc && o.kind === 'expense') add(o, o.amount, o.cur, -1, 'spent');
+        if (o.account === acc && o.kind === 'exchange') add(o, o.amount, o.cur, -1, 'exOut');
+        if (o.account === acc && o.kind === 'topup') add(o, o.amount, o.cur, 1, 'income');
+        if (o.kind === 'exchange' && o.account2 === acc) add(o, o.amount2 === '' || o.amount2 === undefined ? NaN : o.amount2, o.cur2, 1, 'exIn');
       });
       moves.sort((m, n) => byTime(m.o, n.o));
-      out[acc] = { cur, snaps, moves, amt: (sn) => conv(+sn.amount, sn.cur, sn.date) };
+      const ok = snaps.filter((sn) => isFinite(num(sn.amount)) && sn.cur);
+      snaps.filter((sn) => ok.indexOf(sn) < 0).forEach((sn) => bad.push(sn));
+      if (!ok.length) return;
+      out[acc] = { cur, snaps: ok, moves, bad, amt: (sn) => conv(num(sn.amount), sn.cur, sn.date) };
     });
     return out;
   }
@@ -261,7 +275,7 @@
     Object.keys(L).forEach((acc) => {
       const { cur, snaps, moves, amt } = L[acc], s = snaps[snaps.length - 1];
       const mv = moves.filter((m) => after(m.o, s)).map((m) => [m.o, m.x]);
-      out[acc] = { cur, snap: s, moves: mv, total: amt(s) + mv.reduce((x, m) => x + m[1], 0) };
+      out[acc] = { cur, snap: s, moves: mv, bad: L[acc].bad, total: amt(s) + mv.reduce((x, m) => x + m[1], 0) };
     });
     return out;
   }
@@ -300,13 +314,14 @@
     return out;
   }
 
-  // Динамика: суммы по строкам плана за каждый день, неделю (с понедельника) или месяц отрезка. Те же строки и правила,
-  // что в план-факте: свернув все корзины, получим факт отчёта за этот отрезок
-  function series(data, a, b, step, basis, plan) {
-    const of = lineOf(plan), out = [], at = {};
+  // Динамика: суммы за каждый день, неделю (с понедельника) или месяц, по строкам плана или по своему ключу (статье).
+  // Те же строки, что в план-факте: свернув все корзины, получим факт отчёта за этот отрезок
+  function series(data, a, b, step, basis, plan, keyOf) {
+    const of = keyOf || lineOf(plan), out = [], at = {};
+    if (step === 'week') { a = weekStart(a, 1); b = addDays(weekStart(b, 1), 6); }
+    if (step === 'month') { a = monthOf(a)[0]; b = monthOf(b)[1]; }
     for (let s = a; s <= b;) {
       let e = step === 'day' ? s : step === 'week' ? addDays(weekStart(s, 1), 6) : monthOf(s)[1];
-      if (e > b) e = b;
       for (let d = s; d <= e; d = addDays(d, 1)) at[d] = out.length;
       out.push({ a: s, b: e, by: {}, total: { thb: 0, rub: 0, usd: 0 } });
       s = addDays(e, 1);
@@ -320,6 +335,6 @@
 
   const baseId = (id) => String(id).replace(/#\d+$/, ''); // доля дня -> id самой оплаты
 
-  window.Engine = { baseId, build, report, inRange, lineOf, rateOn, money, balances, checks, balanceSeries, series, byTime, subOf, foodSub, taxiSplit, pool, planIn,
+  window.Engine = { num, accCur, baseId, build, report, inRange, lineOf, rateOn, money, balances, checks, balanceSeries, series, byTime, subOf, foodSub, taxiSplit, pool, planIn,
     monthOf, weekStart, addDays, days, iso, pct, mark, NOPLAN, NEAR };
 })();

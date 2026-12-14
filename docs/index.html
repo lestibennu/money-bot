@@ -193,6 +193,19 @@
   .chips .btn .sw { margin-right: 0; }
   .seg.small button { font-size: 13px; }
   td.neg { color: var(--danger); font-weight: 600; }
+  /* поле даты на iPhone шире колонки, пока у него своё оформление: из-за этого «С» и «По» налезали друг на друга */
+  input[type="date"] { -webkit-appearance: none; appearance: none; min-width: 0; max-width: 100%; display: block; }
+  input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+  .pick.two > .btn:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .pick .btn .sw { margin-right: 6px; }
+  .chart .vl { fill: var(--text); font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--card); stroke-width: 3px; stroke-linejoin: round; }
+  .pick.cats .btn { font-size: 14px; padding: 0 4px; }
+  .pick.cats .btn .sw { width: 8px; height: 8px; margin-right: 4px; }
+  td.nw { white-space: nowrap; }
+  .hb { background: none; border: 0; padding: 0 0 0 6px; min-height: 32px; min-width: 32px; font-size: 18px; line-height: 1; cursor: pointer; vertical-align: middle; }
+  tr.off td { color: var(--hint); text-decoration: line-through; }
+  tr.off td .hb { text-decoration: none; }
+  tr.tap.on td { background: var(--bg2); }
   .queue { display: inline-block; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--brand-soft); color: var(--link);
            font-size: 13px; line-height: 20px; font-weight: 600; }
 
