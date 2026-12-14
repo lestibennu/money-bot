@@ -28,7 +28,7 @@
   const S = { me: { owner: false, name: '' }, ops: [], plan: [], rates: [], code: '',
     tab: 'add', draft: null, range: null, preset: 'month', basis: 'u', open: null, sub: null, addMode: 'exp', rview: 'pf',
     lk: 'expense', lf: { cat: '', acc: '', from: '', to: '' }, dyn: { preset: '3m', from: '', to: '', step: 'week', cats: [], sel: null, cat: null }, hide: [],
-    bacc: '', bsel: null, bdate: '',
+    bacc: '', bsel: null, bdate: '', bper: 'all', bfrom: '', bto: '', bopen: {},
     edit: null, ed: null, queue: [], sort: JSON.parse(JSON.stringify(DEF_SORT)), more: { list: 60, drill: 60 },
     cur: (() => { try { return localStorage.getItem('money-cur') || 'thb'; } catch (e) { return 'thb'; } })(),
     pass: '', passHash: '', locked: true, bad: '', trying: false };
@@ -92,9 +92,6 @@
       'Как уменьшить: нажмите на строку и поставьте дату или отметьте занятие',
     when: 'В день оплаты: трата целиком в тот же день\nДругой день: оплатили сейчас, пользуемся в другой день, например бронь корта на субботу\n' +
       'Период: сумма делится поровну на каждый день, например аренда на месяц или линзы на 2 месяца\nАбонемент: оплатили несколько занятий, каждое отмеченное занятие забирает свою долю',
-    checks: 'Остаток: от каждой сверки приложение прибавляет доходы и обмены и вычитает траты обоих\n' +
-      'Расхождение: разница между тем, что должно было остаться по записям, и тем, что оказалось на счёте. Минус: деньги ушли, но трата не записана\n' +
-      'Поправить: нажмите на сверку в таблице, можно сменить сумму и дату, в том числе прошлую',
     plan: 'План: сумма в батах на месяц\nНеделя и день: считаются из месяца, месяц × 12 / 365 × число дней\nИзменили план: прошлые месяцы в отчёте тоже пересчитаются, сервер хранит одну сумму на статью',
   };
   const info = (k) => `<button class="i" data-info="${k}" aria-label="Пояснение">i</button>`;
@@ -975,13 +972,15 @@
     const all = { thb: 0, rub: 0, usd: 0 };
     accounts.forEach((a) => { if (b[a]) { const v = accIn(b[a].total, b[a].cur, today); all.thb += v.thb; all.rub += v.rub; all.usd += v.usd; } });
     return `${head('Баланс')}
-      <div class="card"><table>${accounts.map((a) => `<tr class="tap" data-acc="${esc(a)}"><td>${accTag(a)}
-        <div class="hint">${b[a] ? 'сверено ' + dm(b[a].snap.date) + ', сейчас ' + money(b[a].cur, b[a].total) : 'нажмите, чтобы сверить'}</div></td>
-        <td>${b[a] ? amt(accIn(b[a].total, b[a].cur, today)) : '<span class="mut">–</span>'}</td></tr>`).join('')}
-        <tr class="tot"><td>Всё вместе</td><td>${amt(all)}</td></tr></table>
-        <div class="hint" style="margin-top:12px">Нажмите на счёт, чтобы записать, сколько на нём сейчас. По курсу ЦБ на сегодня. Траты обоих уменьшают остаток</div></div>
-      ${badHtml(b)}
-      ${history()}
+      <div class="card">
+        <div class="hint">Сейчас на всех счетах</div>
+        <div class="big">${amt(all)}</div>
+        <table style="margin-top:8px">${accounts.map((a) => `<tr class="tap" data-acc="${esc(a)}"><td class="l">${accChip(a)}
+          <div class="hint">${b[a] ? 'сверяли ' + dm(b[a].snap.date) : 'ещё не сверяли'}</div></td>
+          <td class="nw">${b[a] ? money(b[a].cur, b[a].total) : '<span class="mut">сверить ›</span>'}</td></tr>`).join('')}</table>
+        <div class="hint" style="margin-top:8px">Остаток счёта: последняя сверка плюс доходы и минус траты, записанные после неё. Нажмите на счёт, чтобы записать, сколько на нём на самом деле</div></div>
+      ${trend()}
+      ${brokenHtml()}
       ${S.balAcc ? `<div class="sheet"><div><h3>Сверить «${esc(S.balAcc)}»</h3>
         <div class="hint">Сколько было на счёте в этот день, в ${SYM[accCurOf(S.balAcc)]}. Дальше приложение считает от этой суммы</div>
         <label>Сумма, ${SYM[accCurOf(S.balAcc)]}</label><input class="sum" id="b-amount" inputmode="decimal" placeholder="0">
@@ -992,54 +991,65 @@
   };
 
   const accCurOf = (acc) => E.accCur(acc) || (PAYS.find((p) => p[2] === acc) || [, 'THB'])[1];
+  // Свёрнутый блок: строка-кнопка, по нажатию раскрывается. Состояние живёт до перезапуска
+  const fold = (key, title, sub, body) => `<button class="card linkrow" data-bopen="${key}"><span class="grow"><b>${title}</b>${sub ? `<div class="hint">${sub}</div>` : ''}</span>
+    <span class="chev">${S.bopen[key] ? '▴' : '▾'}</span></button>${S.bopen[key] ? `<div class="card">${body}</div>` : ''}`;
 
-  // Записи с суммой, которую нельзя прочитать как число: остаток их пропускает, а здесь их видно, чтобы поправить
-  function badHtml(b) {
-    const seen = {}, bad = [];
-    Object.keys(b).forEach((a) => (b[a].bad || []).forEach((o) => { if (!seen[o.id]) { seen[o.id] = 1; bad.push(o); } }));
+  // Записи, у которых вместо суммы дата: таблица с русской локалью читает «22.4» как 22 апреля. Их нет ни в отчёте, ни в остатке
+  function brokenHtml() {
+    const bad = S.ops.filter((o) => !o.deleted && o.kind !== 'use' && (!isFinite(E.num(o.amount)) || !isFinite(E.num(o.amount2))));
     if (!bad.length) return '';
-    const raw = (o) => { const x = o.kind === 'exchange' && isFinite(E.num(o.amount)) ? o.amount2 : o.amount; return x === '' || x === undefined ? 'пусто' : isFinite(E.num(x)) ? 'нет валюты' : String(x); };
-    return `<div class="card"><h3>Остаток не учёл ${bad.length} ${plural(bad.length, 'запись', 'записи', 'записей')}</h3>
-      <div class="hint" style="margin-bottom:8px">Сумма не похожа на число или нет валюты. Нажмите, чтобы поправить</div>
-      <table>${bad.map((o) => `<tr class="tap" data-op="${esc(o.id)}"><td class="mut">${ddmm(o.date)}</td><td class="l">${esc(opName(o))}</td>
-        <td class="l">${accChip(o.account)}</td><td class="neg">${esc(raw(o))}</td></tr>`).join('')}</table></div>`;
+    const was = (o) => { const x = isFinite(E.num(o.amount)) ? o.amount2 : o.amount; return /^\d{4}-\d{2}-\d{2}$/.test(x) ? 'дата ' + ddmm(x) : String(x).slice(0, 12); };
+    return fold('bad', `⚠️ ${bad.length} ${plural(bad.length, 'запись', 'записи', 'записей')} без суммы`, (bad.length % 10 === 1 && bad.length % 100 !== 11 ? 'не входит' : 'не входят') + ' ни в отчёт, ни в остаток, нажмите, чтобы увидеть',
+      `<div class="hint" style="margin-bottom:8px">Таблица прочла их суммы как даты: 22.4 стало «22 апреля». Чтобы вернуть, нажмите на запись и впишите сумму. Или загрузите файл с этими записями через меню таблицы «Траты», «Загрузить выписку»: суммы вернутся сами</div>
+      <table>${bad.map((o) => `<tr class="tap" data-op="${esc(o.id)}"><td class="mut">${ddmm(o.date)}</td><td class="l"><div class="clamp">${esc(opName(o))}</div></td>
+        <td class="mut nw">${esc(was(o))}</td></tr>`).join('')}</table>`);
   }
 
-  // Динамика остатка: по дням от первой сверки, общий или по одному счёту, и таблица сверок с расхождением
-  function history() {
+  // Как менялся остаток: период, один счёт или все, график по дням и свёрнутая история сверок за тот же отрезок
+  const BPER = [['1m', 'Месяц'], ['3m', '3 мес'], ['all', 'Всё'], ['custom', 'Свой']];
+  function trend() {
     const C = E.checks(S.ops, S.rates, S.me.name), today = todayISO();
-    if (!C.length) return '<div class="card"><h3>Динамика остатка</h3><div class="hint">Появится после первой сверки</div></div>';
-    const a = C[0].snap.date, SER = E.balanceSeries(S.ops, S.rates, S.me.name, a, today), accs = Object.keys(SER);
+    if (!C.length) return '<div class="card"><h3>Как менялся остаток</h3><div class="hint">Появится после первой сверки</div></div>';
+    const first = C[0].snap.date;
+    let [a, b] = S.bper === 'custom' && S.bfrom && S.bto ? [S.bfrom, S.bto] : S.bper === 'all' ? [first, today]
+      : [E.addDays(addMonths(today, S.bper === '1m' ? -1 : -3), 1), today];
+    if (a < first) a = first; // до первой сверки остаток неизвестен
+    if (b > today) b = today;
+    if (a > b) a = b;
+    const SER = E.balanceSeries(S.ops, S.rates, S.me.name, a, b), accs = Object.keys(SER);
     if (S.bacc && accs.indexOf(S.bacc) < 0) S.bacc = '';
     const labels = [];
-    for (let d = a; d <= today; d = E.addDays(d, 1)) labels.push(d);
+    for (let d = a; d <= b; d = E.addDays(d, 1)) labels.push(d);
     const inCur = (acc, i) => { const v = SER[acc].pts[i] === null ? null : accIn(SER[acc].pts[i], SER[acc].cur, labels[i])[S.cur]; return isFinite(v) ? v : null; };
     const pts = labels.map((d, i) => {
       if (S.bacc) return inCur(S.bacc, i);
       const v = accs.map((acc) => inCur(acc, i)).filter((x) => x !== null);
       return v.length ? v.reduce((t, x) => t + x, 0) : null;
     });
-    const shown = C.filter((c) => !S.bacc || c.acc === S.bacc);
+    const shown = C.filter((c) => (!S.bacc || c.acc === S.bacc) && c.snap.date >= a && c.snap.date <= b);
     const marks = [...new Set(shown.map((c) => labels.indexOf(c.snap.date)).filter((i) => i >= 0))];
     const sel = S.bsel !== null && S.bsel < labels.length ? S.bsel : labels.length - 1;
     const firstI = pts.findIndex((v) => v !== null), delta = pts[sel] !== null && firstI >= 0 ? pts[sel] - pts[firstI] : null;
-    const rows = shown.slice().reverse();
+    const line = (c) => (c.diff === null ? 'первая сверка счёта, сравнивать не с чем' : Math.abs(c.diff) < 0.5 ? 'сошлось с записями'
+      : `по записям ждали ${money(c.cur, c.expected)}, ${c.diff < 0 ? 'не хватает' : 'лишние'} ${money(c.cur, Math.abs(c.diff))}`);
     return `<div class="card">
-        <div class="row" style="margin-bottom:8px"><h3 class="grow" style="margin:0">Динамика остатка</h3>${info('checks')}</div>
-        <div class="pick">${[['', 'Всё вместе']].concat(accs.map((x) => [x, accShort(x)])).map(([k, t]) =>
-          `<button class="btn ${S.bacc === k ? 'on' : ''}" data-bacc="${esc(k)}">${esc(t)}</button>`).join('')}</div>
-        <div class="big">${pts[sel] === null ? '–' : fmt(pts[sel]) + ' ' + CS[S.cur]}</div>
+        <h3>Как менялся остаток</h3>
+        <div class="seg small">${BPER.map(([k, t]) => `<button data-bper="${k}" class="${S.bper === k ? 'on' : ''}">${t}</button>`).join('')}</div>
+        ${S.bper === 'custom' ? `<div class="grid2" style="margin-top:4px"><div><label>С</label><input type="date" id="b-from" value="${esc(S.bfrom || a)}"></div>
+          <div><label>По</label><input type="date" id="b-to" value="${esc(S.bto || b)}"></div></div>` : ''}
+        <select id="b-acc" style="margin-top:8px" aria-label="Счёт"><option value="">Все счета</option>${accs.map((x) =>
+          `<option value="${esc(x)}" ${S.bacc === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>
+        <div class="big" style="margin-top:12px">${pts[sel] === null ? '–' : fmt(pts[sel]) + ' ' + CS[S.cur]}</div>
         <div class="hint">${dayName(labels[sel])}${delta !== null && sel !== firstI ? ', с ' + dm(labels[firstI]) + ' ' + (delta >= 0 ? '+' : '') + fmt(delta) + ' ' + CS[S.cur] : ''}</div>
         ${lineChart(labels, [{ color: 'var(--s1)', pts, marks }], sel)}
-        <div class="hint">Кружки: дни сверок. Между ними остаток посчитан по записям. Нажмите на график, чтобы увидеть день</div>
+        <div class="hint">Точки: дни, когда сверяли счёт. Нажмите на график, чтобы увидеть остаток в этот день</div>
       </div>
-      <div class="card"><h3>Сверки</h3>
-        <div class="hint" style="margin-bottom:8px">Сверка: сколько денег вы увидели на счёте. Приложение сравнивает это с тем, что должно было остаться по записям с прошлой сверки этого счёта</div>
-        <table><thead><tr><th class="l">Дата</th><th class="l">Счёт</th><th>Было на счёте</th><th>Не записано</th></tr></thead>
-        <tbody>${rows.map((c) => `<tr class="tap" data-op="${esc(c.snap.id)}"><td class="mut">${ddmm(c.snap.date)}</td><td class="l">${accChip(c.acc)}</td>
-          <td class="nw">${money(c.snap.cur, E.num(c.snap.amount))}</td><td class="nw ${c.diff !== null && Math.abs(c.diff) >= 0.5 ? (c.diff < 0 ? 'neg' : '') : 'mut'}">${
-            c.diff === null ? 'первая' : Math.abs(c.diff) < 0.5 ? 'сошлось' : signed(c.cur, c.diff)}</td></tr>`).join('')}</tbody></table>
-        <div class="hint" style="margin-top:8px">«Было на счёте» в валюте счёта, как вы записали. «Не записано»: на сколько денег оказалось больше (+) или меньше (−), чем по записям. Минус 500 ฿ значит, что 500 ฿ ушли, а трату не внесли. Нажмите на сверку, чтобы увидеть расчёт, поправить сумму или дату, удалить</div></div>`;
+      ${fold('hist', `История сверок (${shown.length})`, 'сколько было на счёте и сошлось ли с записями',
+        `<table>${shown.slice().reverse().map((c) => `<tr class="tap" data-op="${esc(c.snap.id)}"><td class="l">
+          <b>${ddmm(c.snap.date)}, ${esc(accShort(c.acc))}:</b> было ${money(c.snap.cur, E.num(c.snap.amount))}
+          <div class="hint ${c.diff !== null && c.diff <= -0.5 ? 'neg' : ''}">${line(c)}</div></td></tr>`).join('') || '<tr><td class="mut">В этом периоде сверок нет</td></tr>'}</table>
+        <div class="hint" style="margin-top:8px">«Не хватает» значит, что деньги ушли, а трату не записали. Нажмите на сверку, чтобы поправить сумму или дату или удалить её</div>`)}`;
   }
 
   function saveBalance() {
@@ -1117,7 +1127,8 @@
     if (d.dcat !== undefined) { S.dyn.cat = S.dyn.cat === d.dcat ? null : d.dcat; return paint(); }
     if (d.hide) { S.hide = hidden(d.hide) ? S.hide.filter((x) => x !== d.hide) : S.hide.concat([d.hide]); return paint(); }
     if (d.unhide) { S.hide = []; return paint(); }
-    if (d.bacc !== undefined) { S.bacc = d.bacc; return paint(); }
+    if (d.bopen) { S.bopen[d.bopen] = !S.bopen[d.bopen]; return paint(); }
+    if (d.bper) { S.bper = d.bper; S.bsel = null; return paint(); }
     if (d.smark) return quickMark(d.smark);
     if (d.lk) { S.lk = d.lk; S.lf.cat = ''; S.more.list = 60; return paint(); }
     if (d.lreset) { S.lf = { cat: '', acc: '', from: '', to: '' }; return paint(); }
@@ -1201,7 +1212,7 @@
   });
   // Даты-фильтры применяем, когда поле отпустили. iPhone ставит сегодняшний день, как только открыт выбор даты, и шлёт change
   // на каждый поворот колеса: перерисовка в этот момент закрывала выбор, и его кнопка «Сбросить» уже ничего не сбрасывала
-  const DATEF = /^(l-from|l-to|d-from|d-to|r-from|r-to)$/;
+  const DATEF = /^(l-from|l-to|d-from|d-to|r-from|r-to|b-from|b-to)$/;
   function applyDate(id) {
     const v = (x) => (document.getElementById(x) || {}).value || '';
     if (id[0] === 'l') {
@@ -1214,6 +1225,7 @@
     if (!a || !b) return;
     if (b < a) return toast('Конец периода раньше начала', true);
     if (id[0] === 'd') { Object.assign(S.dyn, { from: a, to: b, sel: null }); return paint(); }
+    if (id[0] === 'b') { Object.assign(S, { bfrom: a, bto: b, bsel: null }); return paint(); }
     if (E.days(a, b) > 400) return toast('Слишком длинный период', true);
     S.range = [a, b];
     paint();
@@ -1223,6 +1235,7 @@
   document.addEventListener('change', (e) => {
     const id = e.target.id || '';
     if (DATEF.test(id)) { if (document.activeElement !== e.target) applyDate(id); return; }
+    if (id === 'b-acc') { S.bacc = e.target.value; S.bsel = null; return paint(); }
     if (/^l-(cat|acc)$/.test(id)) { S.lf[id.slice(2)] = e.target.value; S.more.list = 60; return paint(); }
     if (/^f-w|^date$/.test(id)) { readForm(); S.draft.touched = S.draft.touched || /^f-w/.test(id); return paint(); }
     if (/^e-w|^e-date$/.test(id)) { readEdit(); return paint(); }
